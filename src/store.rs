@@ -59,6 +59,10 @@ impl Store {
                 total INTEGER, error TEXT, etag TEXT, last_modified TEXT, content_type TEXT,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
+            CREATE TABLE IF NOT EXISTS playback_ranges (
+                download_id TEXT NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+                start INTEGER NOT NULL,end INTEGER NOT NULL,PRIMARY KEY(download_id,start)
+            );
             CREATE TABLE IF NOT EXISTS segments (
                 id TEXT NOT NULL, start INTEGER NOT NULL, length INTEGER NOT NULL,
                 total INTEGER NOT NULL, file_version TEXT NOT NULL, checksum TEXT NOT NULL,
@@ -161,7 +165,11 @@ impl Store {
 
     pub fn list(&self) -> Result<Vec<Download>> {
         let db = self.db.lock().unwrap();
-        let mut statement = db.prepare("SELECT id,path,state,downloaded,total,error,etag,last_modified,content_type,source,file_version,attempts,retry_at,failure_kind,queue_order FROM downloads ORDER BY queue_order,id")?;
+        // List views report all saved bytes. Workers use get()/next() to read the contiguous prefix.
+        let mut statement = db.prepare("SELECT id,path,state,
+            downloaded+(SELECT COALESCE(SUM(end-start),0) FROM playback_ranges WHERE download_id=d.id),
+            total,error,etag,last_modified,content_type,source,file_version,attempts,retry_at,failure_kind,queue_order
+            FROM downloads d ORDER BY queue_order,id")?;
         let rows = statement.query_map([], Self::row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
@@ -237,11 +245,11 @@ impl Store {
         ).optional()?)
     }
 
-    pub fn next(&self) -> Result<Option<Download>> {
+    pub fn next(&self, preferred: Option<&str>) -> Result<Option<Download>> {
         let db = self.db.lock().unwrap();
         let item = db.query_row(
-            "SELECT id,path,state,downloaded,total,error,etag,last_modified,content_type,source,file_version,attempts,retry_at,failure_kind,queue_order FROM downloads WHERE state='queued' OR (state='retry_wait' AND retry_at<=?1) ORDER BY queue_order,id LIMIT 1",
-            [crate::scheduler::now()], Self::row,
+            "SELECT id,path,state,downloaded,total,error,etag,last_modified,content_type,source,file_version,attempts,retry_at,failure_kind,queue_order FROM downloads WHERE state='queued' OR (state='retry_wait' AND retry_at<=?1) ORDER BY (id IS ?2) DESC,queue_order,id LIMIT 1",
+            params![crate::scheduler::now(), preferred], Self::row,
         ).optional()?;
         if let Some(item) = &item {
             db.execute(
@@ -302,7 +310,15 @@ impl Store {
                 continue;
             }
             if entry.file_type()?.is_file() {
-                total = total.saturating_add(entry.metadata()?.len());
+                let size = if let Some(other) = name.strip_suffix(".part")
+                    && self.tracks_ranges(other)?
+                    && let Some(job) = self.get(other)?
+                {
+                    job.downloaded + self.detached_bytes(other)?
+                } else {
+                    entry.metadata()?.len()
+                };
+                total = total.saturating_add(size);
             }
         }
         Ok(total)

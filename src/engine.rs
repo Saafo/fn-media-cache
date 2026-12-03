@@ -77,6 +77,7 @@ pub struct Engine {
     pub policy: RwLock<Policy>,
     pub scheduler_wake: Arc<Notify>,
     pub cache_uses: Arc<Mutex<HashMap<String, usize>>>,
+    pub playback_priority: Mutex<Option<String>>,
     pub playback_activity: Arc<Mutex<PlaybackActivity>>,
     pub origin_playback_activity: Arc<Mutex<PlaybackActivity>>,
 }
@@ -130,6 +131,7 @@ impl Engine {
             policy: RwLock::new(policy),
             scheduler_wake: Arc::new(Notify::new()),
             cache_uses: Arc::new(Mutex::new(HashMap::new())),
+            playback_priority: Default::default(),
             playback_activity: Arc::new(Mutex::new(PlaybackActivity::default())),
             origin_playback_activity: Arc::new(Mutex::new(PlaybackActivity::default())),
         }))
@@ -304,7 +306,8 @@ impl Engine {
             if self.shutdown.is_cancelled() {
                 return;
             }
-            match self.store.next() {
+            let preferred = self.preferred_download();
+            match self.store.next(preferred.as_deref()) {
                 Ok(Some(mut item)) => {
                     if let Err(error) = self.download(&mut item).await {
                         // All messages in this path are sanitized; never log a request URL/header.
@@ -367,16 +370,19 @@ impl Engine {
 
     async fn download(&self, item: &mut Download) -> Result<()> {
         let _lease = self.cache_lease(item.source.cache_id(), false);
-        if !self.wait_background(Some(&item.id)).await? {
-            return self.interrupt(item);
-        }
+        let routes = loop {
+            if !self.wait_background(Some(&item.id)).await? {
+                return self.interrupt(item);
+            }
+            if let Some(routes) = self
+                .background_request(&item.id, self.download_routes(&item.source))
+                .await?
+            {
+                break routes;
+            }
+        };
         let mut failure = anyhow::anyhow!("no download route available");
-        for (index, route) in self
-            .download_routes(&item.source)
-            .await
-            .into_iter()
-            .enumerate()
-        {
+        for (index, route) in routes.into_iter().enumerate() {
             crate::event!("download {} route_attempt={}", &item.id[..12], index + 1);
             let source = route.source(&item.source);
             let result = loop {
@@ -443,11 +449,21 @@ impl Engine {
             self.store.transition(&item.id, "downloading", "complete")?;
             return Ok(DownloadAttempt::Done);
         }
-        item.downloaded = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        *item = self.store.get(&item.id)?.context("download disappeared")?;
+        let length = std::fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+        let mut sparse = self.store.tracks_ranges(&item.id)?;
+        if !sparse {
+            item.downloaded = length;
+        }
         let native = if fntv::media_guid(source).is_some() {
-            let version = fntv::file_version(&self.client, source)
-                .await
-                .context(RouteFailure("FN route metadata request failed".into()))?;
+            let Some(version) = self
+                .background_request(&item.id, fntv::file_version(&self.client, source))
+                .await?
+            else {
+                return Ok(DownloadAttempt::Reopen);
+            };
+            let version =
+                version.context(RouteFailure("FN route metadata request failed".into()))?;
             if expected_version.is_some_and(|expected| expected != version.fingerprint) {
                 return Err(transfer_error(
                     "alternate route file version changed; use primary or retest routes",
@@ -461,6 +477,25 @@ impl Engine {
             item.file_version.as_deref() == Some(version.fingerprint.as_str())
                 && item.total == Some(version.size)
         });
+        if sparse
+            && (!native_resume
+                || length < item.downloaded
+                || self.store.next_saved_range(&item.id, length)?.is_some())
+        {
+            // Truncate before removing the marker so restart never mistakes holes for bytes.
+            if partial.exists() {
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&partial)
+                    .await?
+                    .set_len(0)
+                    .await?;
+            }
+            item.downloaded = 0;
+            self.store.progress(item)?;
+            self.store.forget_ranges(&item.id)?;
+            sparse = false;
+        }
         let validator = strong_etag(&item.etag)
             .map(str::to_owned)
             .or_else(|| item.last_modified.clone());
@@ -488,20 +523,29 @@ impl Engine {
         if item.total.is_some_and(|size| resume_at >= size) {
             resume_at = 0;
         }
+        let gap_end = if sparse {
+            self.store
+                .next_saved_range(&item.id, resume_at)?
+                .map(|(start, _)| start)
+        } else {
+            None
+        };
         let mut request = self
             .client
             .get(source.url().context("invalid saved source")?)
             .headers(source.request_headers().context("invalid saved headers")?);
         if resume_at > 0 || native.is_some() {
-            request = request.header(header::RANGE, format!("bytes={resume_at}-"));
+            let end = gap_end.map(|end| (end - 1).to_string()).unwrap_or_default();
+            request = request.header(header::RANGE, format!("bytes={resume_at}-{end}"));
             if native.is_none() {
                 request = request.header(header::IF_RANGE, validator.as_ref().unwrap());
             }
         }
-        let response = tokio::select! {
-            _ = self.shutdown.cancelled() => { return self.interrupt(item).map(|()| DownloadAttempt::Done); },
-            result = request.send() => result.map_err(|_| crate::recovery::Retryable("upstream request failed"))?,
+        let Some(response) = self.background_request(&item.id, request.send()).await? else {
+            return Ok(DownloadAttempt::Reopen);
         };
+        let response =
+            response.map_err(|_| crate::recovery::Retryable("upstream request failed"))?;
         if response.status().is_redirection() {
             return Err(transfer_error(
                 "download redirected; only directly served files are supported in this prototype",
@@ -526,7 +570,10 @@ impl Engine {
             let (start, end, total) = text_header(response.headers(), "content-range")
                 .and_then(|v| parse_content_range(&v))
                 .ok_or_else(|| transfer_error("invalid upstream Content-Range"))?;
-            if (resume_at == 0 && native.is_none()) || start != resume_at || end != total - 1 {
+            if (resume_at == 0 && native.is_none())
+                || start != resume_at
+                || end != gap_end.unwrap_or(total) - 1
+            {
                 return Err(transfer_error("upstream resumed the wrong byte range"));
             }
             let unchanged = if let Some(version) = &native {
@@ -561,16 +608,37 @@ impl Engine {
         }
         item.total = Some(total);
         self.store.progress(item)?;
-        self.check_download_capacity(&item.id, total, if append { resume_at } else { 0 })?;
+        let existing = if sparse {
+            resume_at + self.store.detached_bytes(&item.id)?
+        } else if append {
+            resume_at
+        } else {
+            0
+        };
+        self.check_download_capacity(&item.id, total, existing)?;
+        if sparse && !ranged {
+            // A server ignoring Range supplied a whole new representation.
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .open(&partial)
+                .await?
+                .set_len(0)
+                .await?;
+            self.store.forget_ranges(&item.id)?;
+            sparse = false;
+        }
         let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .write(true)
-            .append(append)
-            .truncate(!append)
+            .append(append && !sparse)
+            .truncate(!append && !sparse)
             .open(&partial)
             .await
             .context("cannot open partial cache")?;
-        if !append {
+        if sparse {
+            use tokio::io::AsyncSeekExt;
+            file.seek(std::io::SeekFrom::Start(resume_at)).await?;
+        } else if !append {
             item.downloaded = 0;
         }
         item.total = Some(total);
@@ -588,6 +656,12 @@ impl Engine {
         let mut saved_at = item.downloaded;
         let mut saved_time = std::time::Instant::now();
         let mut next_chunk = std::time::Instant::now();
+        let mut response_offset = item.downloaded;
+        let response_end = if ranged {
+            gap_end.unwrap_or(total)
+        } else {
+            total
+        };
         loop {
             if !self.wait_background(Some(&item.id)).await? {
                 file.sync_data().await?;
@@ -629,7 +703,7 @@ impl Engine {
                 self.store.checkpoint(&item.id, item.downloaded)?;
                 return Ok(DownloadAttempt::Done);
             }
-            if item.downloaded.saturating_add(chunk.len() as u64) > total {
+            if response_offset.saturating_add(chunk.len() as u64) > response_end {
                 return Err(transfer_error("upstream sent more bytes than declared"));
             }
             // Bounded writes keep rate measurements, cancellation and visible prefixes responsive.
@@ -651,7 +725,13 @@ impl Engine {
                 }
                 file.write_all(piece).await.context("cache write failed")?;
                 file.flush().await.context("cache write failed")?;
-                item.downloaded += piece.len() as u64;
+                let start = response_offset;
+                response_offset += piece.len() as u64;
+                item.downloaded = if sparse {
+                    self.store.record_range(&item.id, start, response_offset)?.0
+                } else {
+                    response_offset
+                };
                 self.transfers.download_bytes(
                     &item.id,
                     piece.len() as u64,
@@ -669,7 +749,10 @@ impl Engine {
                 }
             }
         }
-        if item.downloaded != total {
+        if sparse && response_offset == response_end && item.downloaded < total {
+            return Ok(DownloadAttempt::Reopen);
+        }
+        if response_offset != response_end || item.downloaded != total {
             return Err(
                 crate::recovery::Retryable("incomplete upstream body; retry to resume").into(),
             );

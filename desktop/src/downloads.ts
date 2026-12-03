@@ -40,7 +40,7 @@ export function duration(seconds: number | null) {
 }
 
 export function downloadSpeed(jobs: Download[]) {
-  return jobs.reduce((total, job) => total + (job.state === 'downloading' ? job.bytes_per_second : 0), 0)
+  return jobs.reduce((total, job) => total + job.bytes_per_second, 0)
 }
 
 export function mediaTitle(item: MediaItem) {

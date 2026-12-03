@@ -46,7 +46,7 @@ const bytesRead = computed(() => readTotals.value.local + readTotals.value.origi
 const localShare = computed(() => bytesRead.value ? 100 * readTotals.value.local / bytesRead.value : 0)
 const downloadRate = computed(() => {
   const jobs = props.snapshot?.downloads ?? []
-  return jobs.some(job => job.state === 'downloading') ? downloadSpeed(jobs) : null
+  return jobs.some(job => job.state === 'downloading' || job.bytes_per_second > 0) ? downloadSpeed(jobs) : null
 })
 const downloadSummary = computed(() => {
   const counts = new Map<JobState, number>()

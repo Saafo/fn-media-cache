@@ -256,7 +256,7 @@ const downloadStatus = computed(() => {
   const policy = automation.value?.policy
   if (!policy) return ''
   const yielding = automation.value?.downloads_yielding ?? (automation.value?.playing && policy.pause_during_playback)
-  if (yielding) return downloadSpeed(downloads.value) > 0 ? '播放优先，正在复用回源数据' : '播放优先，下载暂缓'
+  if (yielding) return downloadSpeed(downloads.value) > 0 ? '正在缓存播放片段' : '播放优先，后台下载暂缓'
   return policy.bytes_per_second ? `限速 ${size(policy.bytes_per_second)}/s` : ''
 })
 
@@ -276,7 +276,7 @@ function describe(job: Download) {
 }
 
 function transfer(job: Download) {
-  if (job.state === 'downloading' && job.bytes_per_second) {
+  if (job.bytes_per_second) {
     return [`${size(job.bytes_per_second)}/s`, duration(job.eta_seconds)].filter(Boolean).join(' · ')
   }
   const place = queueOrder.value.get(job.id)

@@ -189,7 +189,7 @@ async function saveServer() {
         <label v-for="[key, label, min, max, scale] in downloadFields" :key="key">
           {{ label }}<input v-model.number="numbers[key]" type="number" :min="min" :max="max" :step="scale ? 'any' : 1" required>
         </label>
-        <label><span><input v-model="policy.pause_during_playback" type="checkbox" aria-describedby="playback-yield-note">播放回源时暂停下载</span></label>
+        <label><span><input v-model="policy.pause_during_playback" type="checkbox" aria-describedby="playback-yield-note">{{ snapshot?.automation.playback_range_cache_supported ? '优先下载正在播放的影片' : '播放回源时暂停下载' }}</span></label>
         <label><span><input v-model="policy.auto_prefetch" type="checkbox">自动预取后续剧集</span></label>
         <label v-if="policy.prefetch_after_seconds !== undefined">
           {{ policy.cleanup_previous_episodes === undefined ? '预取' : '预取与提前清理' }}前播放时长（秒，0 为立即）
@@ -197,7 +197,11 @@ async function saveServer() {
         </label>
         <label v-if="snapshot?.automation.prevent_idle_sleep_supported"><span><input v-model="policy.prevent_idle_sleep" type="checkbox">播放或下载时防止休眠</span></label>
       </div>
-      <p id="playback-yield-note" class="hint settings-note">从飞牛读取视频时暂停后台下载。只读本地缓存时，下载照常。</p>
+      <p id="playback-yield-note" class="hint settings-note">
+        {{ snapshot?.automation.playback_range_cache_supported
+          ? '先缓存正在播放的片段，再补完当前影片。关闭后，播放片段仍会缓存，其他下载按队列顺序进行。'
+          : '从飞牛读取视频时暂停后台下载。只读本地缓存时，下载照常。' }}
+      </p>
       <p v-if="historyNote" class="hint settings-note">{{ historyNote }}</p>
       <h2 class="settings-group">缓存</h2>
       <div class="settings">

@@ -283,10 +283,10 @@ impl Transfers {
     }
     pub fn download_view(&self, item: Download, yielding: bool) -> DownloadView {
         let state = self.state.lock().unwrap();
-        let speed = if item.state == "downloading" {
+        let speed = if matches!(item.state.as_str(), "downloading" | "queued") {
             state.downloads.get(&item.id).map_or(0, |rates| {
                 rates.playback.speed()
-                    + if yielding {
+                    + if yielding || item.state == "queued" {
                         0
                     } else {
                         rates.background.speed()

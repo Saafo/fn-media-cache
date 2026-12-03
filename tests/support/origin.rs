@@ -598,6 +598,10 @@ fn media_reply(
     if s.mode == Mode::Recovery && range.ends_with('-') && s.permanent.contains(guid) {
         return json_reply(stream, 404, json!({"code":-1}));
     }
+    if s.slow.contains(&r.path) && range.ends_with('-') {
+        s.held.store(true, Ordering::Relaxed);
+        s.hold.wait(stop);
+    }
     let mut bytes = native_data(s.mode, guid, s.version);
     if s.corrupt {
         bytes[0] = b'x';

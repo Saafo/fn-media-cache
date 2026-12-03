@@ -9,6 +9,7 @@ mod logging;
 mod media_trace;
 mod native_cache;
 mod partial_cache;
+mod playback_ranges;
 mod power;
 mod prefetch;
 mod privacy;

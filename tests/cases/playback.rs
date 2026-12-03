@@ -128,14 +128,14 @@ async fn downloads_yield_only_to_origin_playback() {
         gap.body,
         native_data(Mode::Task, "prefetched", 1)[1048608..1048640]
     );
-    assert_eq!(h.job(&id).await["downloaded"], 1048576);
+    assert_eq!(h.job(&id).await["downloaded"], 1048608);
 
     let adjacent = h.get(&path, &token, Some("bytes=1048576-1048607")).await;
     assert_eq!(
         adjacent.body,
         native_data(Mode::Task, "prefetched", 1)[1048576..1048608]
     );
-    assert_eq!(h.job(&id).await["downloaded"], 1048608);
+    assert_eq!(h.job(&id).await["downloaded"], 1048640);
     let before_download = h.api("/stats", None).await;
     h.policy(json!({ "bytes_per_second": 0 })).await;
     h.wait_job(&id, "complete").await;
@@ -161,7 +161,7 @@ async fn downloads_yield_only_to_origin_playback() {
             .snapshot()
             .calls
             .iter()
-            .any(|call| { call.path == path && call.range.as_deref() == Some("bytes=1048608-") })
+            .any(|call| { call.path == path && call.range.as_deref() == Some("bytes=1048640-") })
     );
     for range in ["bytes=65536-65567", "bytes=6553600-6553631"] {
         assert_eq!(
@@ -405,4 +405,179 @@ async fn task_controls_and_partial_playback() {
     h.get(&gpath, &gtoken, Some("bytes=0-15")).await;
     assert_eq!(h.api("/stats", None).await["playback"], json!([]));
     case("incognito clears and suppresses per-media playback measurements");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_play_caches_requested_ranges_and_preempts_other_downloads() {
+    let origin = Origin::new(Mode::Recovery);
+    let mut h = Harness::new(std::slice::from_ref(&origin.url)).await;
+    let token = "old-session";
+    let path = "/v/api/v1/media/range/one";
+    let data = native_data(Mode::Recovery, "one", 1);
+    h.policy(json!({"auto_prefetch":false,"bytes_per_second":4096,"playback_cooldown_seconds":3}))
+        .await;
+    let other = h.native("other-one", token, false).await;
+    h.wait_job(&other, "downloading").await;
+    let info = h
+        .send(
+            &h.proxy,
+            "/v/api/v1/play/info",
+            Method::POST,
+            &[
+                ("Authorization", token),
+                ("Content-Type", "application/json"),
+            ],
+            Some(r#"{"item_guid":"one","media_guid":"one"}"#),
+        )
+        .await;
+    assert_eq!(info.json()["code"], 0);
+    assert_eq!(
+        h.get(path, token, Some("bytes=0-63")).await.body,
+        data[..64]
+    );
+    let id = h.managed("one").await["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.job(&id).await["downloaded"], 64);
+    assert_eq!(
+        h.get(path, token, Some("bytes=40000-40127")).await.body,
+        data[40000..40128]
+    );
+    assert_eq!(
+        h.get(path, token, Some("bytes=40064-40255")).await.body,
+        data[40064..40256]
+    );
+    assert_eq!(h.job(&id).await["downloaded"], 320);
+    h.wait_job(&other, "queued").await;
+    h.wait_job(&id, "downloading").await;
+    assert_eq!(
+        cache_only(&h, path, token, "bytes=40000-40255").await.body,
+        data[40000..40256]
+    );
+    assert_eq!(
+        cache_only(&h, path, token, "bytes=64-127").await.status,
+        504
+    );
+    h.command(&other, "pause").await;
+    h.command(&id, "pause").await;
+    h.restart(false).await;
+    assert_eq!(
+        cache_only(&h, path, token, "bytes=40000-40255").await.body,
+        data[40000..40256]
+    );
+    assert_eq!(
+        cache_only(&h, path, token, "bytes=64-127").await.status,
+        504
+    );
+    h.policy(json!({"bytes_per_second":0})).await;
+    h.command(&id, "resume").await;
+    h.wait_job(&id, "complete").await;
+    assert_eq!(fs::read(h.cache(&id, "bin")).unwrap(), data);
+    let calls = origin.snapshot().calls;
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.path == path && c.range.as_deref() == Some("bytes=64-39999"))
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|c| c.path == path && c.range.as_deref() == Some("bytes=40256-"))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn toggling_playback_priority_can_preempt_a_pending_upstream_request() {
+    let origin = Origin::new(Mode::Recovery);
+    let h = Harness::new(std::slice::from_ref(&origin.url)).await;
+    let token = "old-session";
+    h.policy(json!({"pause_during_playback":false,"playback_cooldown_seconds":3}))
+        .await;
+    origin.hold();
+    origin.change(|s| {
+        s.slow.insert("/v/api/v1/media/range/other-one".into());
+    });
+    let old = h.native("other-one", token, false).await;
+    until(
+        "background request is waiting for response headers",
+        || async { origin.snapshot().held.load(Ordering::Relaxed) },
+    )
+    .await;
+    let path = "/v/api/v1/media/range/one";
+    let info = h
+        .send(
+            &h.proxy,
+            "/v/api/v1/play/info",
+            Method::POST,
+            &[
+                ("Authorization", token),
+                ("Content-Type", "application/json"),
+            ],
+            Some(r#"{"item_guid":"one","media_guid":"one"}"#),
+        )
+        .await;
+    assert_eq!(info.json()["code"], 0);
+    h.get(path, token, Some("bytes=800-899")).await;
+    let current = h.managed("one").await["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.job(&current).await["downloaded"], 100);
+    assert_eq!(h.job(&current).await["state"], "queued");
+    assert_eq!(h.job(&old).await["state"], "downloading");
+    h.policy(json!({"pause_during_playback":true})).await;
+    h.get(path, token, Some("bytes=0-31")).await;
+    h.wait_job(&old, "queued").await;
+    h.wait_job(&current, "downloading").await;
+    assert_eq!(h.job(&current).await["downloaded"], 132);
+    origin.release();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resumed_player_can_cache_after_setup_was_missed_and_delete_is_respected() {
+    let origin = Origin::new(Mode::Catalog);
+    let h = Harness::new(std::slice::from_ref(&origin.url)).await;
+    h.login(TOKEN).await;
+    h.policy(
+        json!({"auto_prefetch":false,"scheduler_interval_seconds":1,"playback_cooldown_seconds":3}),
+    )
+    .await;
+    h.progress_at("one", 120).await;
+    until(
+        "restore current media identity from the progress report",
+        || async {
+            origin
+                .snapshot()
+                .calls
+                .iter()
+                .any(|c| c.path == "/v/api/v1/play/info")
+        },
+    )
+    .await;
+    let path = "/v/api/v1/media/range/one";
+    until("capture range after player reconnect", || async {
+        h.get(path, TOKEN, Some("bytes=1024-1055")).await;
+        !h.api("/downloads", None)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+    let id = h.managed("one").await["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.job(&id).await["downloaded"], 32);
+    h.command(&id, "delete").await;
+    h.wait_job_absent(&id).await;
+    assert_eq!(h.get(path, TOKEN, Some("bytes=0-31")).await.status, 206);
+    assert!(
+        h.api("/downloads", None)
+            .await
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

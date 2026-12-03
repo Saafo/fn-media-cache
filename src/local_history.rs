@@ -238,6 +238,30 @@ impl Metadata {
     }
 }
 
+/// After a daemon restart a player can resume its range requests without
+/// sending play/info again. Recover that association from its progress report.
+pub async fn recover_display_info(engine: &Engine, source: &Source, item: &str) {
+    if engine.history_metadata.get(source, item).is_some() {
+        return;
+    }
+    if let Ok(info) = crate::fntv::api(
+        &engine.client,
+        source,
+        "/v/api/v1/play/info",
+        Some(json!({"item_guid":item})),
+    )
+    .await
+        && info["guid"] == item
+    {
+        let policy = engine.policy.read().unwrap();
+        if !policy.incognito {
+            engine
+                .history_metadata
+                .remember(source, item, recent_metadata(&info));
+        }
+    }
+}
+
 pub fn remember_display_info(engine: &Engine, source: &Source, body: &Value) {
     let policy = engine.policy.read().unwrap();
     if policy.syncs_history()

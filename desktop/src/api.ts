@@ -69,6 +69,7 @@ export interface Automation {
   prevent_idle_sleep_supported?: boolean
   cross_season_cleanup_supported?: boolean
   optional_retention_supported?: boolean
+  playback_range_cache_supported?: boolean
   cache_limit_bytes: number
 }
 

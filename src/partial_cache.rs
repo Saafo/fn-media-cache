@@ -10,7 +10,7 @@ use axum::{
 };
 use futures_util::{StreamExt, TryStreamExt};
 use std::{
-    io::Write,
+    io::{Seek, Write},
     sync::{Arc, atomic::Ordering},
 };
 use tokio::{
@@ -39,12 +39,50 @@ impl PlaybackAppend {
         // Keep both guards until the write finishes, even if the client disconnects.
         let saved = tokio::task::spawn_blocking(move || -> anyhow::Result<bool> {
             let (_file_guard, _append_guard) = (file_guard, append_guard);
+            let Some(item) = engine.store.get(&id)? else {
+                return Ok(false);
+            };
             if engine.shutdown.is_cancelled()
-                || engine
-                    .store
-                    .get(&id)?
-                    .is_none_or(|item| item.state != "downloading")
+                || engine.policy.read().unwrap().incognito
+                || !matches!(item.state.as_str(), "queued" | "downloading")
             {
+                return Ok(false);
+            }
+            if engine.store.tracks_ranges(&id)? {
+                if check_capacity {
+                    engine.check_download_capacity(
+                        &id,
+                        total,
+                        item.downloaded + engine.store.detached_bytes(&id)?,
+                    )?;
+                }
+                let end = offset
+                    .checked_add(chunk.len() as u64)
+                    .filter(|end| *end <= total)
+                    .ok_or_else(|| anyhow::anyhow!("playback exceeds file size"))?;
+                if end <= item.downloaded
+                    || engine
+                        .store
+                        .next_saved_range(&id, offset)?
+                        .is_some_and(|(start, saved_end)| start <= offset && saved_end >= end)
+                {
+                    return Ok(true);
+                }
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .open(engine.store.file(&id, true))?;
+                file.seek(std::io::SeekFrom::Start(offset))?;
+                append.playback_write();
+                file.write_all(&chunk)?;
+                let (_, added) = engine.store.record_range(&id, offset, end)?;
+                engine
+                    .transfers
+                    .download_bytes(&id, added, DownloadSource::Playback);
+                return Ok(true);
+            }
+            if item.state != "downloading" {
                 return Ok(false);
             }
             let mut file = std::fs::OpenOptions::new()
@@ -79,6 +117,110 @@ impl PlaybackAppend {
     }
 }
 
+/// Tee a successful native playback response into its task, including the initial
+/// request and non-contiguous seeks. An unavailable cache must not fail playback.
+pub async fn capture_origin(
+    engine: &Arc<Engine>,
+    source: &Source,
+    range: crate::transfers::PlaybackRange,
+    response: &mut Response<Body>,
+) -> Option<()> {
+    crate::fntv::media_guid(source)?;
+    let existing = engine.store.get_for_source(source).ok()?;
+    let metadata = engine.history_metadata.display_item(source);
+    if existing
+        .as_ref()
+        .is_some_and(|job| !matches!(job.state.as_str(), "queued" | "downloading"))
+        || (metadata.is_none() && existing.is_none())
+    {
+        return None;
+    }
+    let version = crate::fntv::file_version(&engine.client, source)
+        .await
+        .ok()?;
+    if version.size != range.total {
+        return None;
+    }
+    let id = if let Some(job) = existing {
+        job.id
+    } else {
+        let mut item = metadata?;
+        if !item.playable() {
+            return None;
+        }
+        let session = engine.store.save_session(source).ok()??;
+        let policy = engine.policy.read().unwrap();
+        if policy.incognito {
+            return None;
+        }
+        if policy.local_history {
+            item.watched = None;
+        }
+        engine
+            .store
+            .enqueue_catalog_media(&session, &item, &version, source, false, false)
+            .ok()??
+    };
+    engine.prefer_playing(&id);
+    let gate = Arc::new(engine.transfers.file_gate(&id).read_owned().await);
+    let append = engine.transfers.file_append(&id);
+    {
+        let _writer = append.writer.lock().await;
+        let job = engine.store.get(&id).ok()??;
+        if !matches!(job.state.as_str(), "queued" | "downloading")
+            || engine.policy.read().unwrap().incognito
+            || job
+                .file_version
+                .as_ref()
+                .is_some_and(|v| v != &version.fingerprint)
+            || job.total.is_some_and(|n| n != range.total)
+        {
+            return None;
+        }
+        if !engine.store.tracks_ranges(&id).ok()? {
+            let length = match std::fs::metadata(engine.store.file(&id, true)) {
+                Ok(m) => m.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(_) => return None,
+            };
+            if length > range.total || (length > 0 && job.file_version.is_none()) {
+                return None;
+            }
+            engine
+                .store
+                .track_ranges(&id, length, range.total, &version.fingerprint)
+                .ok()?;
+            append.playback_write();
+        }
+    }
+    engine.wake.notify_one();
+    let body = std::mem::take(response.body_mut()).into_data_stream();
+    let cache = PlaybackAppend {
+        engine: engine.clone(),
+        file_guard: gate,
+        id,
+        total: range.total,
+        check_capacity: true,
+    };
+    let stream = futures_util::stream::try_unfold(
+        (body, Some(cache), range.offset),
+        move |(mut body, mut cache, offset)| async move {
+            let Some(chunk) = body.try_next().await? else {
+                return Ok(None);
+            };
+            let end = offset.saturating_add(chunk.len() as u64);
+            if let Some(writer) = &mut cache
+                && (end > range.end_exclusive || !writer.write(offset, chunk.clone()).await)
+            {
+                cache = None;
+            }
+            Ok::<_, axum::Error>(Some((chunk, (body, cache, end))))
+        },
+    );
+    *response.body_mut() = Body::from_stream(stream);
+    Some(())
+}
+
 pub async fn cached_prefix(
     engine: &Arc<Engine>,
     source: &Source,
@@ -98,7 +240,26 @@ pub async fn cached_prefix(
         return None;
     }
     let item = engine.store.get_for_source(source).ok()??;
-    if matches!(item.state.as_str(), "complete" | "removed" | "deleting") || item.downloaded == 0 {
+    if matches!(item.state.as_str(), "complete" | "removed" | "deleting") {
+        return None;
+    }
+    if item.downloaded == 0 && engine.store.next_saved_range(&item.id, 0).ok()?.is_none() {
+        return None;
+    }
+    // A miss can go straight to the requested range, even if the background
+    // worker is still opening a different range under the file generation lock.
+    if let Some(total) = item.total
+        && let Range::Partial(start, _) = parse_range(
+            incoming.get(header::RANGE).and_then(|v| v.to_str().ok()),
+            total,
+        )
+        && start > item.downloaded
+        && engine
+            .store
+            .next_saved_range(&item.id, start)
+            .ok()?
+            .is_none_or(|(left, _)| left > start)
+    {
         return None;
     }
     let gate = Arc::new(engine.transfers.file_gate(&item.id).read_owned().await);
@@ -111,7 +272,7 @@ pub async fn cached_prefix(
     let mut file = tokio::fs::File::open(engine.store.file(&item.id, true))
         .await
         .ok()?;
-    let available = item
+    let mut available = item
         .downloaded
         .min(file.metadata().await.ok()?.len())
         .min(total);
@@ -123,6 +284,12 @@ pub async fn cached_prefix(
         Range::Partial(start, end) => (start, end, StatusCode::PARTIAL_CONTENT),
         _ => return None,
     };
+    if start >= available
+        && let Some((left, right)) = engine.store.next_saved_range(&item.id, start).ok()?
+        && left <= start
+    {
+        available = right.min(file.metadata().await.ok()?.len());
+    }
     if start > available
         || (start == available
             && (*method == Method::HEAD || available == 0 || item.state != "downloading"))
@@ -139,6 +306,7 @@ pub async fn cached_prefix(
     {
         return None;
     }
+    let playback = missing.then(|| engine.origin_playback());
     let verified = engine.revalidate(source, &item).await?;
     let tail = if missing {
         let mut request = engine
@@ -287,7 +455,6 @@ pub async fn cached_prefix(
                     .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                 chunk
             });
-        let playback = missing.then(|| engine.origin_playback());
         let stream = local.chain(remote).map(move |chunk| {
             let _ = &gate;
             // The upstream response can already be buffering while we serve the local prefix.

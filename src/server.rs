@@ -387,6 +387,7 @@ async fn automation(State(engine): State<Arc<Engine>>) -> ApiResult<serde_json::
         "prevent_idle_sleep_supported": crate::power::SUPPORTED,
         "cross_season_cleanup_supported": true,
         "optional_retention_supported": true,
+        "playback_range_cache_supported": true,
         "cache_limit_bytes": engine.cache_limit()
     })))
 }
@@ -514,11 +515,11 @@ async fn retention(
 async fn downloads(
     State(engine): State<Arc<Engine>>,
 ) -> ApiResult<Vec<crate::transfers::DownloadView>> {
+    let yielding = engine.downloads_yielding();
     engine
         .store
         .list()
         .map(|items| {
-            let yielding = engine.downloads_yielding();
             Json(
                 items
                     .into_iter()
@@ -703,6 +704,13 @@ async fn proxy(
             || crate::protocol::media_candidate(&HeaderMap::new(), target);
         engine.cache_lease(file_source.cache_id(), playback)
     });
+    let interactive = is_get
+        && !request.headers().contains_key("x-fn-media-cache-only")
+        && crate::fntv::media_guid(&source).is_some()
+        && !engine.policy.read().unwrap().incognito;
+    if interactive && let Ok(Some(job)) = engine.store.get_for_source(&source) {
+        engine.prefer_playing(&job.id);
+    }
     let response = proxy_inner(engine.clone(), request, client_ip).await;
     if let Some(pending) = pending {
         pending.finish(&response);
@@ -965,6 +973,9 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
             HeaderValue::from_static("identity"),
         );
     }
+    let pending_playback = (parts.method == Method::GET
+        && crate::fntv::media_guid(&source).is_some())
+    .then(|| engine.origin_playback());
     let result = engine
         .client
         .request(parts.method.clone(), url)
@@ -1030,7 +1041,7 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
     let playback = (parts.method == Method::GET
         && matches!(status, StatusCode::OK | StatusCode::PARTIAL_CONTENT)
         && crate::protocol::media_candidate(upstream.headers(), &source.target))
-    .then(|| engine.origin_playback());
+    .then(|| pending_playback.unwrap_or_else(|| engine.origin_playback()));
     let capture_info = play_info
         && !local_info
         && status.is_success()
@@ -1069,6 +1080,19 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
         response
             .extensions_mut()
             .insert(crate::proxy_requests::ObservedMedia(id));
+    }
+    if !private
+        && parts.method == Method::GET
+        && crate::protocol::media_candidate(response.headers(), &source.target)
+        && let Some(range) = playback_range(&response)
+    {
+        // The origin stream is already ready. A slow metadata service or file
+        // lock must not hold up the player for the upstream read timeout.
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            crate::partial_cache::capture_origin(&engine, &source, range, &mut response),
+        )
+        .await;
     }
     if local_info && status.is_success() {
         return local_play_info(&engine, &source, response).await;

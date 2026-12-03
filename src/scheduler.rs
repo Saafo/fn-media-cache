@@ -208,6 +208,20 @@ impl Engine {
                 .active(policy.playback_cooldown_seconds)
     }
 
+    pub fn prefer_playing(&self, id: &str) {
+        if self.policy.read().unwrap().pause_during_playback {
+            *self.playback_priority.lock().unwrap() = Some(id.to_owned());
+            self.wake.notify_one();
+        }
+    }
+
+    pub fn preferred_download(&self) -> Option<String> {
+        if !self.policy.read().unwrap().pause_during_playback || !self.playing() {
+            return None;
+        }
+        self.playback_priority.lock().unwrap().clone()
+    }
+
     pub fn cache_limit(&self) -> u64 {
         self.policy
             .read()
@@ -217,6 +231,39 @@ impl Engine {
     }
     pub fn disk_reserve(&self) -> u64 {
         self.policy.read().unwrap().reserved_disk_bytes
+    }
+
+    fn preempted(&self, id: &str) -> Result<bool> {
+        let Some(preferred) = self.preferred_download() else {
+            return Ok(false);
+        };
+        Ok(preferred != id
+            && self
+                .store
+                .get(&preferred)?
+                .is_some_and(|job| job.state == "queued"))
+    }
+
+    /// Drop slow route probes and pending upstream requests when the player
+    /// needs the connection. File writes and database commits are never cancelled here.
+    pub async fn background_request<T>(
+        &self,
+        task: &str,
+        request: impl std::future::Future<Output = T>,
+    ) -> Result<Option<T>> {
+        tokio::pin!(request);
+        loop {
+            tokio::select! {
+                result = &mut request => return Ok(Some(result)),
+                _ = self.shutdown.cancelled() => return Ok(None),
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                    if self.downloads_yielding() || self.preempted(task)? ||
+                        self.store.get(task)?.is_none_or(|job| job.state != "downloading") {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
     }
 
     pub async fn wait_background(&self, task: Option<&str>) -> Result<bool> {
@@ -229,6 +276,11 @@ impl Engine {
                     .store
                     .get(id)?
                     .is_none_or(|row| row.state != "downloading")
+            {
+                return Ok(false);
+            }
+            if let Some(id) = task
+                && self.preempted(id)?
             {
                 return Ok(false);
             }
@@ -342,6 +394,10 @@ impl Engine {
                 Ok(item) => item,
                 Err(_) => continue,
             };
+            if current.playable() {
+                crate::local_history::recover_display_info(self, &session.source, &current.guid)
+                    .await;
+            }
             let prefetch = {
                 let active = self.policy.read().unwrap();
                 if active.incognito || active.local_history != policy.local_history {
