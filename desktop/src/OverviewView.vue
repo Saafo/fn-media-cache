@@ -18,7 +18,8 @@ const requestTime = new Intl.DateTimeFormat(undefined, {
 let reading = false
 let generation = 0
 
-const playback = computed(() => props.snapshot?.stats.playback ?? [])
+const readings = computed(() => props.snapshot?.stats.playback ?? [])
+const playback = computed(() => readings.value.slice(0, 5))
 const hasReadCoverage = computed(() => playback.value.some(item => item.read_coverage))
 const readCoverageLegend = [
   { color: 'chart-unread', label: '未读取' },
@@ -30,7 +31,7 @@ const rangePrefix = '/v/api/v1/media/range/'
 const readTotals = computed(() => {
   const totals = props.snapshot?.stats.playback_totals
   if (totals) return { local: totals.local_bytes, origin: totals.upstream_bytes }
-  return playback.value.reduce((totals, reading) => {
+  return readings.value.reduce((totals, reading) => {
     totals.local += reading.local_bytes
     totals.origin += reading.upstream_bytes
     return totals

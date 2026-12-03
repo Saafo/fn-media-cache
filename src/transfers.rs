@@ -26,6 +26,7 @@ pub struct Playback {
     read_coverage: Option<ReadCoverage>,
 }
 
+const PLAYBACK_HISTORY_LIMIT: usize = 5;
 const COVERAGE_BUCKETS: usize = 256;
 
 #[derive(Clone)]
@@ -76,9 +77,30 @@ pub struct PlaybackTotals {
 #[derive(Default)]
 struct State {
     generation: u64,
-    playback: HashMap<String, Playback>,
+    playback: VecDeque<Playback>,
     playback_totals: PlaybackTotals,
     downloads: HashMap<String, DownloadRates>,
+}
+
+impl State {
+    fn touch_playback(&mut self, id: &str) -> Option<&mut Playback> {
+        let index = self.playback.iter().position(|row| row.id == id)?;
+        if index != 0 {
+            let row = self.playback.remove(index)?;
+            self.playback.push_front(row);
+        }
+        self.playback.front_mut()
+    }
+
+    fn trim_playback(&mut self) {
+        if self.playback.len() > PLAYBACK_HISTORY_LIMIT {
+            let mut position = 0;
+            self.playback.retain(|row| {
+                position += 1;
+                position <= PLAYBACK_HISTORY_LIMIT || row.active_requests > 0
+            });
+        }
+    }
 }
 
 pub enum DownloadSource {
@@ -199,28 +221,23 @@ impl Transfers {
         range: Option<PlaybackRange>,
     ) -> Reading {
         let mut state = self.state.lock().unwrap();
-        if state.playback.len() >= 100
-            && !state.playback.contains_key(&id)
-            && let Some(old) = state
-                .playback
-                .values()
-                .filter(|p| p.active_requests == 0)
-                .min_by_key(|p| p.last_seen_ms)
-                .map(|p| p.id.clone())
-        {
-            state.playback.remove(&old);
-        }
-        let entry = state.playback.entry(id.clone()).or_insert(Playback {
-            id: id.clone(),
-            download_id: download_id.clone(),
-            path,
-            item: None,
-            local_bytes: 0,
-            upstream_bytes: 0,
-            active_requests: 0,
-            last_seen_ms: now_ms(),
-            read_coverage: None,
-        });
+        let entry = match state.touch_playback(&id) {
+            Some(entry) => entry,
+            None => {
+                state.playback.push_front(Playback {
+                    id: id.clone(),
+                    download_id: None,
+                    path,
+                    item: None,
+                    local_bytes: 0,
+                    upstream_bytes: 0,
+                    active_requests: 0,
+                    last_seen_ms: now_ms(),
+                    read_coverage: None,
+                });
+                state.playback.front_mut().unwrap()
+            }
+        };
         entry.download_id = download_id.or(entry.download_id.clone());
         if item.is_some() {
             entry.item = item;
@@ -235,6 +252,7 @@ impl Transfers {
         }
         entry.active_requests += 1;
         entry.last_seen_ms = now_ms();
+        state.trim_playback();
         Reading {
             transfers: self.clone(),
             id,
@@ -243,15 +261,16 @@ impl Transfers {
         }
     }
     pub fn playback(&self) -> (PlaybackTotals, Vec<Playback>) {
-        let (totals, mut rows) = {
-            let state = self.state.lock().unwrap();
-            (
-                state.playback_totals,
-                state.playback.values().cloned().collect::<Vec<_>>(),
-            )
-        };
-        rows.sort_by_key(|p| std::cmp::Reverse(p.last_seen_ms));
-        (totals, rows)
+        let state = self.state.lock().unwrap();
+        (
+            state.playback_totals,
+            state
+                .playback
+                .iter()
+                .take(PLAYBACK_HISTORY_LIMIT)
+                .cloned()
+                .collect(),
+        )
     }
     pub fn download_bytes(&self, id: &str, bytes: u64, source: DownloadSource) {
         let mut state = self.state.lock().unwrap();
@@ -298,7 +317,7 @@ impl Reading {
         if state.generation != self.generation {
             return;
         }
-        if let Some(entry) = state.playback.get_mut(&self.id) {
+        if let Some(entry) = state.touch_playback(&self.id) {
             entry.local_bytes += local;
             entry.upstream_bytes += upstream;
             entry.last_seen_ms = now_ms();
@@ -315,6 +334,7 @@ impl Reading {
             }
             state.playback_totals.local_bytes += local;
             state.playback_totals.upstream_bytes += upstream;
+            state.trim_playback();
         }
     }
 }
@@ -324,9 +344,10 @@ impl Drop for Reading {
         if state.generation != self.generation {
             return;
         }
-        if let Some(entry) = state.playback.get_mut(&self.id) {
+        if let Some(entry) = state.touch_playback(&self.id) {
             entry.active_requests = entry.active_requests.saturating_sub(1);
             entry.last_seen_ms = now_ms();
+            state.trim_playback();
         }
     }
 }
@@ -340,3 +361,34 @@ pub struct DownloadView {
 }
 #[derive(Clone)]
 pub struct LocalPrefix(pub u64);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_five_recent_readings_remain_and_all_active_bytes_count() {
+        let transfers = Arc::new(Transfers::default());
+        let mut readers: Vec<_> = (0..7)
+            .map(|n| transfers.start(n.to_string(), None, n.to_string(), None, None))
+            .collect();
+        let recent = || {
+            transfers
+                .playback()
+                .1
+                .into_iter()
+                .map(|row| row.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(recent(), ["6", "5", "4", "3", "2"]);
+        readers[0].bytes(17, 19);
+        assert_eq!(recent(), ["0", "6", "5", "4", "3"]);
+        while let Some(mut reader) = readers.pop() {
+            reader.bytes(1, 2);
+        }
+        let (totals, _) = transfers.playback();
+        assert_eq!(recent(), ["0", "1", "2", "3", "4"]);
+        assert_eq!(transfers.state.lock().unwrap().playback.len(), 5);
+        assert_eq!((totals.local_bytes, totals.upstream_bytes), (24, 33));
+    }
+}
