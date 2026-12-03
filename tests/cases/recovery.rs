@@ -22,7 +22,7 @@ async fn retry_and_session_recovery() {
     h.wait_job(&id, "complete").await;
     assert_eq!(
         fs::read(h.cache(&id, "bin")).unwrap(),
-        data(1024 * 1024, None)
+        origin::native_data(Mode::Recovery, "resume", 1)
     );
     assert!(
         origin

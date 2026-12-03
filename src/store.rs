@@ -51,7 +51,7 @@ impl Store {
         let db = Connection::open(&path)?;
         private_file(&path)?;
         db.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS downloads (
                 id TEXT PRIMARY KEY, path TEXT NOT NULL, source TEXT NOT NULL,
@@ -109,6 +109,20 @@ impl Store {
         db.execute(
             "CREATE INDEX IF NOT EXISTS downloads_cache_key ON downloads(cache_key)",
             [],
+        )?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS native_file_matches (
+                account_key TEXT NOT NULL, media_guid TEXT NOT NULL, file_version TEXT NOT NULL,
+                download_id TEXT NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+                cached_version TEXT NOT NULL, matched INTEGER NOT NULL,
+                PRIMARY KEY(account_key,media_guid));
+             CREATE TABLE IF NOT EXISTS retired_native_media (
+                account_key TEXT NOT NULL, media_hash TEXT NOT NULL,
+                PRIMARY KEY(account_key,media_hash));
+             CREATE TABLE IF NOT EXISTS pending_native_retention (
+                download_id TEXT PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+                keep INTEGER NOT NULL, manual_completed INTEGER, completed_at INTEGER,
+                suppressed INTEGER NOT NULL);",
         )?;
         let saved: Option<String> = db
             .query_row("SELECT value FROM settings WHERE key='upstream'", [], |r| {
@@ -316,7 +330,10 @@ impl Store {
     }
 
     pub fn segments(&self, id: &str) -> Result<Vec<Segment>> {
-        let db = self.db.lock().unwrap();
+        Self::segments_for(&self.db.lock().unwrap(), id)
+    }
+
+    pub(crate) fn segments_for(db: &Connection, id: &str) -> Result<Vec<Segment>> {
         let mut statement = db.prepare("SELECT id,start,length,total,file_version,checksum,content_type FROM segments WHERE id=?1 OR id IN (SELECT old_key FROM cache_aliases WHERE current_key=?1) ORDER BY start,rowid DESC")?;
         Ok(statement
             .query_map([id], |row| {

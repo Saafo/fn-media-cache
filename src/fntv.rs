@@ -16,6 +16,8 @@ const CLIENT_KEY: &str = "NDzZTVxnRKP8Z0jXg1VAMonaG8akvh";
 const CLIENT_SIGNING_SUFFIX: &str = "16CCEB3D-AB42-077D-36A1-F355324E4237";
 
 pub struct FileVersion {
+    pub media_guid: String,
+    pub account_key: String,
     pub fingerprint: String,
     pub size: u64,
 }
@@ -154,6 +156,10 @@ pub(crate) async fn api(
 
 pub async fn account_identity(client: &reqwest::Client, source: &Source) -> Result<String> {
     let user = api(client, source, "/v/api/v1/user/info", None).await?;
+    account_key(source, &user)
+}
+
+fn account_key(source: &Source, user: &Value) -> Result<String> {
     let identity = user
         .get("guid")
         .and_then(Value::as_str)
@@ -226,6 +232,8 @@ pub async fn file_version(client: &reqwest::Client, source: &Source) -> Result<F
         file_path
     ]);
     Ok(FileVersion {
+        media_guid: guid,
+        account_key: account_key(source, &user)?,
         fingerprint: format!(
             "fntv-v1:{}",
             hex(&Sha256::digest(serde_json::to_vec(&identity)?))

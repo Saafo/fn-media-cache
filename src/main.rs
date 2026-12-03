@@ -7,6 +7,7 @@ mod library;
 mod local_history;
 mod logging;
 mod media_trace;
+mod native_cache;
 mod partial_cache;
 mod power;
 mod prefetch;

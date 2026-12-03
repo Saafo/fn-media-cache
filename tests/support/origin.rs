@@ -303,6 +303,7 @@ fn allowed(request: &Request, s: &State) -> bool {
     token == TOKEN || (s.mode == Mode::Native || s.mode == Mode::Task) && token == "another-session"
 }
 fn size(mode: Mode, guid: &str) -> usize {
+    let guid = guid.strip_prefix("old-").unwrap_or(guid);
     match mode {
         Mode::Catalog | Mode::Privacy => {
             if guid == "two" || guid == "space" {
@@ -323,13 +324,20 @@ fn size(mode: Mode, guid: &str) -> usize {
     }
 }
 pub fn native_data(mode: Mode, guid: &str, version: u64) -> Vec<u8> {
-    data(
+    let mut bytes = data(
         size(mode, guid),
         match mode {
             Mode::Native | Mode::Task => Some(version as u8),
             _ => None,
         },
-    )
+    );
+    if matches!(mode, Mode::Catalog | Mode::Recovery) {
+        // Distinct fixture files can have the same size. An old GUID retains its bytes.
+        let identity = guid.strip_prefix("old-").unwrap_or(guid).as_bytes();
+        let middle = bytes.len() / 2;
+        bytes[middle..middle + identity.len()].copy_from_slice(identity);
+    }
+    bytes
 }
 const ITEMS: &[(&str, &str, &str, u64, u64)] = &[
     ("library", "MediaDB", "", 0, 0),
@@ -507,7 +515,11 @@ fn serve(
         assert!(url.query_pairs().any(|(k, v)| k == "q" && v == "剧集"));
         json!([item("show", &s)])
     } else if catalog && r.path.starts_with("/v/api/v1/item/") {
-        item(r.path.rsplit('/').next().unwrap(), &s)
+        let guid = r.path.rsplit('/').next().unwrap();
+        if !ITEMS.iter().any(|row| row.0 == guid) {
+            return json_reply(&mut stream, 404, json!({"code":-6}));
+        }
+        item(guid, &s)
     } else if catalog && r.path.starts_with("/v/api/v1/season/list/") {
         let parent = r.path.rsplit('/').next().unwrap();
         Value::Array(

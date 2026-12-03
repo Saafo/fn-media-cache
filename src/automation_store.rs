@@ -204,18 +204,21 @@ impl Store {
         &self,
         session: &Session,
         item: &MediaItem,
-        media: &str,
+        version: &crate::fntv::FileVersion,
         source: &Source,
         explicit: bool,
         paused: bool,
-    ) -> Result<String> {
-        let account = self.account_for_source(source)?;
+    ) -> Result<Option<String>> {
         let mut db = self.db.lock().unwrap();
         let transaction = db.transaction()?;
+        if !explicit && Self::is_retired(&transaction, version)? {
+            return Ok(None);
+        }
         if !explicit && is_suppressed(&transaction, &session.id, &item.guid)? {
             bail!("automatic download suppressed");
         }
-        let download = Self::enqueue_download(&transaction, source, account.as_deref(), paused)?;
+        let download =
+            Self::enqueue_download(&transaction, source, Some(&version.account_key), paused)?;
         let state: String = transaction.query_row(
             "SELECT state FROM downloads WHERE id=?1",
             [&download],
@@ -224,25 +227,63 @@ impl Store {
         if state == "deleting" {
             bail!("cache cleanup is in progress; retry shortly");
         }
-        let completed = (item.watched == Some(true)).then(now);
-        transaction.execute("INSERT INTO managed_media(session_id,item_guid,item_json,media_guid,download_id,completed_at,upstream_watched)
-            VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,item_guid) DO UPDATE SET
-            item_json=excluded.item_json,media_guid=excluded.media_guid,download_id=excluded.download_id",
-            params![session.id,item.guid,serde_json::to_string(item)?,media,download,completed,item.watched])?;
+        Self::bind_catalog_file(
+            &transaction,
+            &session.id,
+            item,
+            &version.media_guid,
+            &download,
+        )?;
         if explicit {
             transaction.execute(
                 "DELETE FROM prefetch_suppressions WHERE session_id=?1 AND item_guid=?2",
                 params![session.id, item.guid],
             )?;
             transaction.execute("UPDATE managed_media SET suppressed=0,completed_at=CASE WHEN suppressed=1 THEN ?3 ELSE completed_at END WHERE session_id=?1 AND item_guid=?2",
-                params![session.id,item.guid,completed])?;
+                params![session.id,item.guid,(item.watched == Some(true)).then(now)])?;
             transaction.execute(
                 "UPDATE downloads SET state='queued',error=NULL WHERE id=?1 AND state IN ('removed','cancelled')",
                 [&download],
             )?;
         }
         transaction.commit()?;
-        Ok(download)
+        Ok(Some(download))
+    }
+
+    pub(crate) fn bind_catalog_file(
+        tx: &Transaction<'_>,
+        session: &str,
+        item: &MediaItem,
+        media: &str,
+        download: &str,
+    ) -> Result<()> {
+        let completed = (item.watched == Some(true)).then(now);
+        tx.execute("INSERT INTO managed_media(session_id,item_guid,item_json,media_guid,download_id,completed_at,upstream_watched)
+            VALUES (?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(session_id,item_guid) DO UPDATE SET
+            item_json=excluded.item_json,media_guid=excluded.media_guid,download_id=excluded.download_id",
+            params![session,item.guid,serde_json::to_string(item)?,media,download,completed,item.watched])?;
+        Self::restore_native_retention(tx, download)?;
+        Ok(())
+    }
+
+    pub(crate) fn restore_native_retention(tx: &Transaction<'_>, download: &str) -> Result<()> {
+        let restored = tx.execute(
+            "UPDATE managed_media AS m SET
+                keep=MAX(m.keep,p.keep), suppressed=MAX(m.suppressed,p.suppressed),
+                completed_at=CASE WHEN m.manual_completed IS NOT NULL THEN m.completed_at
+                                  WHEN p.manual_completed=0 THEN NULL
+                                  ELSE COALESCE(p.completed_at,m.completed_at) END,
+                manual_completed=COALESCE(m.manual_completed,p.manual_completed)
+             FROM pending_native_retention AS p WHERE m.download_id=?1 AND p.download_id=m.download_id",
+            [download],
+        )?;
+        if restored > 0 {
+            tx.execute(
+                "DELETE FROM pending_native_retention WHERE download_id=?1",
+                [download],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn managed(&self) -> Result<Vec<ManagedMedia>> {

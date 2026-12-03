@@ -26,7 +26,6 @@ use crate::{
     protocol::{
         Range, Source, clean_headers, parse_content_range, parse_range, strong_etag, text_header,
     },
-    store::Download,
     transfers::PlaybackRange,
 };
 
@@ -370,8 +369,8 @@ async fn library_download(
     let mut results = vec![];
     for guid in input.item_guids {
         match engine.queue_catalog_item(&session,&guid,None,input.paused).await {
-            Ok(id)=>results.push(json!({"item_guid":guid,"id":id,"ok":true})),
-            Err(_)=>results.push(json!({"item_guid":guid,"ok":false,"error":"无法取得可缓存的原始文件，请检查会话与权限"})),
+            Ok(Some(id))=>results.push(json!({"item_guid":guid,"id":id,"ok":true})),
+            Ok(None) | Err(_)=>results.push(json!({"item_guid":guid,"ok":false,"error":"无法取得可缓存的原始文件，请检查会话与权限"})),
         }
     }
     Ok(Json(json!({"results":results})))
@@ -723,12 +722,18 @@ async fn proxy(
             .filter(|_| (media || media_target) && !policy.incognito)
             .map(|trace| trace.response(engine.transfers.clone(), &source, &response));
         let mut reading = (media && !policy.incognito).then(|| {
-            let download = engine
-                .store
-                .get_for_source(&source)
-                .ok()
-                .flatten()
-                .map(|d| d.id);
+            let download = response
+                .extensions()
+                .get::<ServedDownload>()
+                .map(|served| served.0.clone())
+                .or_else(|| {
+                    engine
+                        .store
+                        .get_for_source(&source)
+                        .ok()
+                        .flatten()
+                        .map(|d| d.id)
+                });
             let item = engine.history_metadata.display_item(&source);
             engine.transfers.start(
                 source.cache_id(),
@@ -882,9 +887,8 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
         return response;
     }
     if matches!(parts.method, Method::GET | Method::HEAD)
-        && let Ok(Some(item)) = engine.store.get_for_source(&source)
-        && item.state == "complete"
-        && let Some(response) = cached(&engine, &source, &item, &parts.method, &parts.headers).await
+        && let Some(response) =
+            cached(&engine, &source, &parts.method, &parts.headers, !private).await
     {
         engine.counters.cache_hits.fetch_add(1, Ordering::Relaxed);
         if !private && !engine.policy.read().unwrap().incognito {
@@ -1202,14 +1206,16 @@ async fn cached_segment(
     Some(response)
 }
 
+#[derive(Clone)]
+struct ServedDownload(String);
+
 async fn cached(
     engine: &Arc<Engine>,
     source: &Source,
-    item: &Download,
     method: &Method,
     incoming: &HeaderMap,
+    allow_samples: bool,
 ) -> Option<Response> {
-    let file_guard = engine.transfers.file_gate(&item.id).read_owned().await;
     // Complex conditional requests and multipart ranges retain upstream semantics.
     if [
         "if-none-match",
@@ -1222,6 +1228,32 @@ async fn cached(
     {
         return None;
     }
+    let id = match engine.store.get_for_source(source).ok()? {
+        Some(item) if item.state == "complete" => item.id,
+        Some(_) => return None,
+        None => {
+            crate::fntv::media_guid(source)?;
+            if !allow_samples || !engine.store.has_complete_native_files().ok()? {
+                return None;
+            }
+            let cache_only = incoming
+                .get("x-fn-media-cache-only")
+                .is_some_and(|v| v == "1");
+            let version = crate::fntv::file_version(&engine.client, source)
+                .await
+                .ok()?;
+            engine
+                .match_native_file(source, &version, !cache_only)
+                .await
+                .ok()??
+        }
+    };
+    let file_guard = engine.transfers.file_gate(&id).read_owned().await;
+    // The old request may have been retired while it waited for the file.
+    let item = engine.store.get_for_source(source).ok()??;
+    if item.id != id || item.state != "complete" {
+        return None;
+    }
     let size = item.total?;
     let mut range = parse_range(
         incoming.get(header::RANGE).and_then(|v| v.to_str().ok()),
@@ -1230,15 +1262,36 @@ async fn cached(
     if range == Range::Unsupported {
         return None;
     }
+    let representation = engine.revalidate(source, &item).await?;
+    if allow_samples
+        && let Some(item_metadata) = engine.history_metadata.display_item(source)
+        && let Some(media) = crate::fntv::media_guid(source)
+    {
+        engine
+            .store
+            .attach_pending_retention(
+                &crate::session_recovery::credential_key(source),
+                &item_metadata,
+                &media,
+                &item.id,
+            )
+            .ok()?;
+    }
     if let Some(if_range) = incoming.get(header::IF_RANGE).and_then(|v| v.to_str().ok()) {
-        let matches = strong_etag(&item.etag).is_some_and(|e| e == if_range)
-            || item.last_modified.as_deref() == Some(if_range);
+        let (etag, modified) = if item.file_version.is_some() {
+            (
+                text_header(&representation, "etag"),
+                text_header(&representation, "last-modified"),
+            )
+        } else {
+            (item.etag.clone(), item.last_modified.clone())
+        };
+        let matches = strong_etag(&etag).is_some_and(|e| e == if_range)
+            || modified.as_deref() == Some(if_range);
         if !matches {
             range = Range::Full;
         }
     }
-    // Revalidate access and identity on every hit. Offline authentication is out of scope.
-    let representation = engine.revalidate(source, item).await?;
     let mut file = tokio::fs::File::open(engine.store.file(&item.id, false))
         .await
         .ok()?;
@@ -1252,6 +1305,9 @@ async fn cached(
         Range::Unsupported => return None,
     };
     let mut response = Response::new(Body::empty());
+    response
+        .extensions_mut()
+        .insert(ServedDownload(item.id.clone()));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(

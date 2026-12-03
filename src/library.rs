@@ -256,7 +256,7 @@ impl Engine {
         guid: &str,
         prefetch_from: Option<&str>,
         paused: bool,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         let explicit = prefetch_from.is_none();
         self.verify_session(session).await?;
         if !explicit && self.store.suppressed(&session.id, guid)? {
@@ -285,7 +285,10 @@ impl Engine {
             target: format!("/v/api/v1/media/range/{media}"),
             ..session.source.clone()
         };
-        fntv::file_version(&self.client, &source).await?;
+        let version = fntv::file_version(&self.client, &source).await?;
+        if self.store.get_for_source(&source)?.is_none() {
+            self.match_native_file(&source, &version, true).await?;
+        }
         let policy = self.policy.read().unwrap();
         if let Some(current) = prefetch_from
             && !self.watch_time.lock().unwrap().eligible(
@@ -300,9 +303,12 @@ impl Engine {
         if policy.local_history {
             item.watched = None;
         }
-        let id = self
+        let Some(id) = self
             .store
-            .enqueue_catalog_media(session, &item, media, &source, explicit, paused)?;
+            .enqueue_catalog_media(session, &item, &version, &source, explicit, paused)?
+        else {
+            return Ok(None);
+        };
         if explicit && !paused {
             self.store.command(&id, true)?;
         }
@@ -314,6 +320,6 @@ impl Engine {
             paused
         );
         self.wake.notify_one();
-        Ok(id)
+        Ok(Some(id))
     }
 }

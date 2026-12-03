@@ -288,6 +288,10 @@ impl Engine {
         if version.fingerprint != expected || version.size != size {
             return None;
         }
+        self.authorize_native(source, size).await
+    }
+
+    pub(crate) async fn authorize_native(&self, source: &Source, size: u64) -> Option<HeaderMap> {
         let headers = fntv::authorize_range(&self.client, source, size)
             .await
             .ok()?;
