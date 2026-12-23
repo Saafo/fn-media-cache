@@ -73,7 +73,7 @@ fn signed_headers(source: &Source, path: &str, body: &str) -> Result<HeaderMap> 
 }
 
 pub(crate) async fn api(
-    client: &reqwest::Client,
+    client: &crate::upstream::Upstream,
     source: &Source,
     path: &str,
     body: Option<Value>,
@@ -103,13 +103,12 @@ pub(crate) async fn api(
         text.clone()
     };
     let request = if body.is_some() {
-        client.post(url.clone()).body(text.clone())
+        client.http.post(url.clone()).body(text.clone())
     } else {
-        client.get(url.clone())
+        client.http.get(url.clone())
     };
-    let response = request
-        .headers(signed_headers(source, url.path(), &signed_text)?)
-        .send()
+    let response = client
+        .send(request.headers(signed_headers(source, url.path(), &signed_text)?))
         .await
         .map_err(|_| crate::recovery::Retryable("FN metadata request failed"))?;
     if !response.status().is_success() {
@@ -154,7 +153,10 @@ pub(crate) async fn api(
         .context("FN metadata is missing data")
 }
 
-pub async fn account_identity(client: &reqwest::Client, source: &Source) -> Result<String> {
+pub async fn account_identity(
+    client: &crate::upstream::Upstream,
+    source: &Source,
+) -> Result<String> {
     let user = api(client, source, "/v/api/v1/user/info", None).await?;
     account_key(source, &user)
 }
@@ -176,7 +178,10 @@ fn account_key(source: &Source, user: &Value) -> Result<String> {
     ))?)))
 }
 
-pub async fn file_version(client: &reqwest::Client, source: &Source) -> Result<FileVersion> {
+pub async fn file_version(
+    client: &crate::upstream::Upstream,
+    source: &Source,
+) -> Result<FileVersion> {
     let guid = media_guid(source).context("not a native FN single-file request")?;
     let user = api(client, source, "/v/api/v1/user/info", None).await?;
     let account = user
@@ -243,15 +248,18 @@ pub async fn file_version(client: &reqwest::Client, source: &Source) -> Result<F
 }
 
 pub async fn authorize_range(
-    client: &reqwest::Client,
+    client: &crate::upstream::Upstream,
     source: &Source,
     size: u64,
 ) -> Result<HeaderMap> {
     let response = client
-        .get(source.url()?)
-        .headers(source.request_headers()?)
-        .header(header::RANGE, "bytes=0-0")
-        .send()
+        .send(
+            client
+                .http
+                .get(source.url()?)
+                .headers(source.request_headers()?)
+                .header(header::RANGE, "bytes=0-0"),
+        )
         .await
         .map_err(|_| anyhow::anyhow!("FN byte authorization request failed"))?;
     let span = response

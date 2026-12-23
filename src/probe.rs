@@ -54,6 +54,7 @@ impl Engine {
             .await;
         let head_status = match self
             .client
+            .http
             .head(source.url()?)
             .headers(source.request_headers()?)
             .send()
@@ -127,12 +128,26 @@ impl Engine {
         end: u64,
         expected_total: Option<u64>,
     ) -> Result<Sample> {
-        let response = self
-            .client
-            .get(source.url()?)
-            .headers(source.request_headers()?)
-            .header(header::RANGE, format!("bytes={start}-{end}"))
-            .send()
+        self.probe_range_via(&self.client, source, start, end, expected_total)
+            .await
+    }
+
+    pub(crate) async fn probe_range_via(
+        &self,
+        client: &crate::upstream::Upstream,
+        source: &Source,
+        start: u64,
+        end: u64,
+        expected_total: Option<u64>,
+    ) -> Result<Sample> {
+        let response = client
+            .send(
+                client
+                    .http
+                    .get(source.url()?)
+                    .headers(source.request_headers()?)
+                    .header(header::RANGE, format!("bytes={start}-{end}")),
+            )
             .await
             .map_err(|_| anyhow::anyhow!("range probe request failed"))?;
         if response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
@@ -202,6 +217,7 @@ impl Engine {
         }
         let response = self
             .client
+            .http
             .get(source.url().ok()?)
             .headers(source.request_headers().ok()?)
             .send()

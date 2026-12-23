@@ -64,7 +64,7 @@ impl Engine {
         if self.store.occupied_except("")?.saturating_add(required) > self.cache_limit() {
             bail!("sample cache would exceed quota");
         }
-        if fs2::available_space(&self.config.data_dir)?
+        if fs2::available_space(self.config.effective_cache_dir())?
             < required.saturating_add(self.disk_reserve())
         {
             bail!("not enough free disk space for sample cache");

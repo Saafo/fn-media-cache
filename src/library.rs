@@ -286,9 +286,17 @@ impl Engine {
             ..session.source.clone()
         };
         let version = fntv::file_version(&self.client, &source).await?;
-        if self.store.get_for_source(&source)?.is_none() {
-            self.match_native_file(&source, &version, true).await?;
-        }
+        let reused = if self.store.get_for_source(&source)?.is_none() {
+            let mode = if explicit {
+                crate::shared_cache::Import::Manual
+            } else {
+                crate::shared_cache::Import::Automatic
+            };
+            self.match_native_file(&source, &version, true, mode)
+                .await?
+        } else {
+            None
+        };
         let policy = self.policy.read().unwrap();
         if let Some(current) = prefetch_from
             && !self.watch_time.lock().unwrap().eligible(
@@ -303,9 +311,14 @@ impl Engine {
         if policy.local_history {
             item.watched = None;
         }
-        let Some(id) = self
-            .store
-            .enqueue_catalog_media(session, &item, &version, &source, explicit, paused)?
+        let Some(id) = self.store.enqueue_catalog_media(
+            session,
+            &item,
+            &version,
+            &source,
+            explicit.then_some(paused),
+            reused.as_deref(),
+        )?
         else {
             return Ok(None);
         };

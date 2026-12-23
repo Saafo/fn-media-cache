@@ -166,3 +166,52 @@ async fn download_route_selection() {
     assert_eq!(available["results"][0]["status"], "failed");
     case("a previously validated alternate remains usable if the primary video route later fails");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn login_and_playback_fail_over_without_changing_cache_identity() {
+    let primary = Origin::new(Mode::Catalog);
+    let backup = Origin::new(Mode::Catalog);
+    let h = Harness::new(&[primary.url.clone(), backup.url.clone()]).await;
+    h.login(TOKEN).await;
+    let job = h.queue(&["one"]).await.remove(0);
+    h.wait_job(&job, "complete").await;
+    let path = "/v/api/v1/media/range/one";
+    primary.change(|s| s.down = true);
+    let login = h
+        .send(
+            &h.proxy,
+            "/v/api/v1/user/login",
+            Method::POST,
+            &[("Content-Type", "application/json")],
+            Some(r#"{"fixture":42}"#),
+        )
+        .await;
+    assert_eq!(login.json(), json!({"fixture":42}));
+    assert_eq!(h.get("/trimcon", TOKEN, None).await.status, 200);
+    let status = h.api("/stats", None).await;
+    assert_eq!(status["upstream_outage"]["primary"], primary.url);
+    assert_eq!(status["upstream_outage"]["active"], backup.url);
+    assert_eq!(
+        h.get(path, TOKEN, Some("bytes=42-55"))
+            .await
+            .header("x-fn-media-cache"),
+        "HIT"
+    );
+    assert_eq!(
+        h.get("/v/api/v1/media/range/three", TOKEN, Some("bytes=42-55"))
+            .await
+            .status,
+        206
+    );
+    backup.change(|s| s.allowed = false);
+    assert_eq!(h.get(path, TOKEN, Some("bytes=42-55")).await.status, 401);
+    assert_eq!(
+        h.api("/stats", None).await["upstream_outage"]["active"],
+        backup.url
+    );
+    primary.change(|s| s.down = false);
+    backup.change(|s| s.down = true);
+    assert_eq!(h.get("/trimcon", TOKEN, None).await.status, 200);
+    assert!(h.api("/stats", None).await["upstream_outage"].is_null());
+    assert_eq!(h.api("/downloads", None).await.as_array().unwrap().len(), 1);
+}

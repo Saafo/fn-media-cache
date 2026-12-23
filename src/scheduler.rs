@@ -554,7 +554,7 @@ impl Engine {
                 continue;
             };
             if self.store.occupied_except(&item.id)?.saturating_add(total) <= self.cache_limit()
-                && fs2::available_space(&self.config.data_dir)?
+                && fs2::available_space(self.config.effective_cache_dir())?
                     > total
                         .saturating_sub(item.downloaded)
                         .saturating_add(self.disk_reserve())
@@ -570,6 +570,7 @@ impl Engine {
     }
 
     pub async fn scheduler(self: Arc<Self>) {
+        let mut restored = std::collections::HashSet::new();
         let mut season_cursor = 0;
         let mut cursor = 0usize;
         let mut last_tick = Instant::now();
@@ -589,6 +590,16 @@ impl Engine {
             last_tick = Instant::now();
             last_wall = wall;
             let _ = self.refresh_sessions().await;
+            if !self.shared_files.is_empty()
+                && !self.policy.read().unwrap().incognito
+                && let Ok(sessions) = self.store.sessions()
+            {
+                for session in sessions {
+                    if session.status == "ready" && restored.insert(session.account_key.clone()) {
+                        tokio::spawn(self.clone().restore_profile(session));
+                    }
+                }
+            }
             if let Err(_error) = self.process_playback().await {
                 crate::event!("playback scheduling deferred; metadata unavailable");
             }

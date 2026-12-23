@@ -426,6 +426,15 @@ fn serve(
     }
     let r = &request;
     let catalog = s.mode == Mode::Catalog || s.mode == Mode::Privacy;
+    if r.path == "/trimcon" || r.path == "/v/api/v1/user/login" {
+        if s.down {
+            return empty(&mut stream, 502);
+        }
+        if r.method == "POST" {
+            return json_reply(&mut stream, 200, r.json());
+        }
+        return json_reply(&mut stream, 200, json!({"ready":true}));
+    }
     if r.method == "HEAD" {
         return empty(&mut stream, 501);
     }

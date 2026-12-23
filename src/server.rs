@@ -7,7 +7,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    body::{Body, to_bytes},
+    body::{Body, HttpBody, to_bytes},
     extract::{ConnectInfo, DefaultBodyLimit, Path, State},
     http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header},
     middleware::{self, Next},
@@ -36,6 +36,8 @@ pub fn proxy_router(engine: Arc<Engine>) -> Router {
 pub fn admin_router(engine: Arc<Engine>) -> Router {
     let api = Router::new()
         .route("/stats", get(stats))
+        .route("/connection", get(connection).post(update_connection))
+        .route("/qr-ticket", post(issue_qr_ticket))
         .route("/observations", get(observations))
         .route("/proxy-requests", get(proxy_requests))
         .route("/progress-events", get(progress_events))
@@ -65,13 +67,105 @@ pub fn admin_router(engine: Arc<Engine>) -> Router {
         .route("/assets/app.js", get(app_script))
         .route("/assets/app.css", get(app_stylesheet))
         .route("/licenses.txt", get(app_licenses))
-        .route(
-            "/health",
-            get(|| async { Json(json!({"ok": true, "version": env!("CARGO_PKG_VERSION")})) }),
-        )
+        .route("/health", get(health))
+        .route("/api/login", post(login))
         .nest("/api", api)
         .layer(DefaultBodyLimit::max(16 * 1024))
         .with_state(engine)
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right.iter())
+            .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
+async fn health(State(engine): State<Arc<Engine>>) -> Json<serde_json::Value> {
+    let passcode_enabled = engine.live_auth.read().unwrap().passcode.is_some();
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "passcode_enabled": passcode_enabled,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginRequest {
+    passcode: Option<String>,
+    ticket: Option<String>,
+}
+
+async fn login(State(engine): State<Arc<Engine>>, Json(input): Json<LoginRequest>) -> Response {
+    let now = Instant::now();
+    {
+        let mut limiter = engine.login_limiter.lock().unwrap();
+        if limiter.check_locked(now) {
+            return (StatusCode::TOO_MANY_REQUESTS, "尝试次数过多，请稍后再试").into_response();
+        }
+    }
+    let live_auth = engine.live_auth.read().unwrap().clone();
+    let matched_token = if let Some(ticket) = input.ticket.as_deref().map(str::trim) {
+        if let Some(web_token) = live_auth.web_token.as_deref()
+            && engine
+                .qr_tickets
+                .lock()
+                .unwrap()
+                .redeem(ticket, web_token, now)
+        {
+            Some(web_token.to_owned())
+        } else {
+            None
+        }
+    } else if let Some(supplied) = input.passcode.as_deref().map(str::trim) {
+        if let (Some(expected), Some(web_token)) = (
+            live_auth.passcode.as_deref(),
+            live_auth.web_token.as_deref(),
+        ) && constant_time_eq(supplied.as_bytes(), expected.as_bytes())
+        {
+            Some(web_token.to_owned())
+        } else if constant_time_eq(supplied.as_bytes(), engine.token.as_bytes()) {
+            Some(engine.token.clone())
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some(token) = matched_token else {
+        engine.login_limiter.lock().unwrap().record_failure(now);
+        let message = if input.ticket.is_some() {
+            "二维码已失效，请重新扫码或输入密码"
+        } else {
+            "访问密码无效"
+        };
+        return (StatusCode::UNAUTHORIZED, message).into_response();
+    };
+    engine.login_limiter.lock().unwrap().clear();
+    let mut response = Json(json!({ "ok": true, "token": token })).into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn issue_qr_ticket(State(engine): State<Arc<Engine>>) -> Response {
+    let Some(web_token) = engine.live_auth.read().unwrap().web_token.clone() else {
+        return (StatusCode::BAD_REQUEST, "未设置手机管理密码").into_response();
+    };
+    let (ticket, expires_in_seconds) = engine
+        .qr_tickets
+        .lock()
+        .unwrap()
+        .issue(web_token, Instant::now());
+    Json(json!({
+        "ticket": ticket,
+        "expires_in_seconds": expires_in_seconds,
+    }))
+    .into_response()
 }
 
 async fn authorize(
@@ -85,13 +179,18 @@ async fn authorize(
         .get(header::AUTHORIZATION)
         .map(|h| h.as_bytes())
         .unwrap_or_default();
-    let matches = supplied.len() == expected.len()
-        && supplied
-            .iter()
-            .zip(expected.bytes())
-            .fold(0u8, |n, (a, b)| n | (a ^ b))
-            == 0;
-    if !matches {
+    let matches_admin = constant_time_eq(supplied, expected.as_bytes());
+    let matches_web = engine
+        .live_auth
+        .read()
+        .unwrap()
+        .web_token
+        .as_deref()
+        .is_some_and(|token| {
+            let expected_web = format!("Bearer {token}");
+            constant_time_eq(supplied, expected_web.as_bytes())
+        });
+    if !matches_admin && !matches_web {
         return (StatusCode::UNAUTHORIZED, "management token required").into_response();
     }
     let mut response = next.run(request).await;
@@ -165,14 +264,59 @@ async fn refresh_sessions(State(engine): State<Arc<Engine>>) -> ApiResult<serde_
     Ok(Json(json!({"ok":true})))
 }
 
+async fn connection(State(engine): State<Arc<Engine>>) -> Json<crate::engine::ConnectionInfo> {
+    Json(engine.connection_info())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectionUpdate {
+    upstream_alternates: Vec<String>,
+    admin_passcode: Option<String>,
+}
+
+async fn update_connection(
+    State(engine): State<Arc<Engine>>,
+    headers: HeaderMap,
+    Json(input): Json<ConnectionUpdate>,
+) -> Response {
+    let expected_admin = format!("Bearer {}", engine.token);
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .map(|h| h.as_bytes())
+        .unwrap_or_default();
+    let is_admin_token = constant_time_eq(supplied, expected_admin.as_bytes());
+    match engine.update_connection(input.upstream_alternates, input.admin_passcode) {
+        Ok((connection, web_token, passcode_changed)) => {
+            let token = if passcode_changed && !is_admin_token {
+                web_token
+            } else {
+                None
+            };
+            let mut body = json!({ "connection": connection });
+            if let Some(token) = token {
+                body["token"] = json!(token);
+            }
+            Json(body).into_response()
+        }
+        Err(crate::engine::ConnectionError::Invalid(message)) => {
+            (StatusCode::BAD_REQUEST, message).into_response()
+        }
+        Err(crate::engine::ConnectionError::Storage) => {
+            (StatusCode::INTERNAL_SERVER_ERROR, "无法保存连接配置").into_response()
+        }
+    }
+}
+
 async fn stats(State(engine): State<Arc<Engine>>) -> Json<serde_json::Value> {
     let c = &engine.counters;
     let (playback_totals, playback) = engine.transfers.playback();
+    let playback_recent_24h = engine.transfers.playback_recent_24h();
     Json(
-        json!({ "requests": c.requests.load(Ordering::Relaxed), "cache_hits": c.cache_hits.load(Ordering::Relaxed),
+        json!({ "upstream_outage": engine.client.outage(), "requests": c.requests.load(Ordering::Relaxed), "cache_hits": c.cache_hits.load(Ordering::Relaxed),
         "origin_bytes": c.origin_bytes.load(Ordering::Relaxed), "cache_bytes": c.cache_bytes.load(Ordering::Relaxed),
         "external_redirects": c.external_redirects.load(Ordering::Relaxed), "max_cache_bytes": engine.cache_limit(),
-        "playback_totals": playback_totals, "playback": playback }),
+        "playback_totals": playback_totals, "playback_recent_24h": playback_recent_24h, "playback": playback }),
     )
 }
 
@@ -953,6 +1097,16 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
         } else {
             None
         };
+    // Only retry bounded login and read operations. Keep uploads and writes streaming.
+    let endpoint = parts.uri.path();
+    let replayable = body.size_hint().upper().is_some_and(|n| n <= 1024 * 1024)
+        && (matches!(parts.method, Method::GET | Method::HEAD)
+            || (parts.method == Method::POST
+                && (endpoint.split('/').any(|s| s == "login")
+                    || matches!(
+                        endpoint,
+                        "/v/api/v1/play/info" | "/v/api/v1/stream" | "/v/api/v1/item/list"
+                    ))));
     let capture = progress_body.clone();
     let stream = body.into_data_stream().inspect_ok(move |chunk| {
         if let Some(capture) = &capture {
@@ -976,13 +1130,25 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
     let pending_playback = (parts.method == Method::GET
         && crate::fntv::media_guid(&source).is_some())
     .then(|| engine.origin_playback());
-    let result = engine
+    let request = engine
         .client
+        .http
         .request(parts.method.clone(), url)
-        .headers(outgoing_headers)
-        .body(reqwest::Body::wrap_stream(stream))
-        .send()
-        .await;
+        .headers(outgoing_headers);
+    let request = if replayable {
+        let mut buffer = Vec::new();
+        tokio::pin!(stream);
+        while let Some(chunk) = stream.next().await {
+            let Ok(chunk) = chunk else {
+                return (StatusCode::BAD_REQUEST, "cannot read request body").into_response();
+            };
+            buffer.extend_from_slice(&chunk);
+        }
+        request.body(buffer)
+    } else {
+        request.body(reqwest::Body::wrap_stream(stream))
+    };
+    let result = engine.client.send(request).await;
     if let Some(capture) = progress_body {
         let status = result
             .as_ref()
@@ -1006,9 +1172,11 @@ async fn proxy_inner(engine: Arc<Engine>, request: Request<Body>, client_ip: IpA
         .flatten();
     let mut headers = clean_headers(upstream.headers());
     if let Some(location) = text_header(&headers, "location")
-        && let Ok(destination) = source.url().and_then(|url| Ok(url.join(&location)?))
+        && let Ok(destination) = upstream.url().join(&location)
     {
-        if destination.origin() == source.url().unwrap().origin() {
+        if destination.origin() == upstream.url().origin()
+            || destination.origin() == source.url().unwrap().origin()
+        {
             let mut relative = destination.path().to_owned();
             if let Some(query) = destination.query() {
                 relative.push('?');
@@ -1257,7 +1425,10 @@ async fn cached(
         Some(_) => return None,
         None => {
             crate::fntv::media_guid(source)?;
-            if !allow_samples || !engine.store.has_complete_native_files().ok()? {
+            if !allow_samples
+                || (engine.shared_files.is_empty()
+                    && !engine.store.has_complete_native_files().ok()?)
+            {
                 return None;
             }
             let cache_only = incoming
@@ -1267,15 +1438,20 @@ async fn cached(
                 .await
                 .ok()?;
             engine
-                .match_native_file(source, &version, !cache_only)
+                .match_native_file(
+                    source,
+                    &version,
+                    !cache_only,
+                    crate::shared_cache::Import::Automatic,
+                )
                 .await
                 .ok()??
         }
     };
     let file_guard = engine.transfers.file_gate(&id).read_owned().await;
     // The old request may have been retired while it waited for the file.
-    let item = engine.store.get_for_source(source).ok()??;
-    if item.id != id || item.state != "complete" {
+    let item = engine.store.get(&id).ok()??;
+    if item.state != "complete" || item.path != source.display_path() {
         return None;
     }
     let size = item.total?;

@@ -158,7 +158,7 @@ pub async fn capture_origin(
         }
         engine
             .store
-            .enqueue_catalog_media(&session, &item, &version, source, false, false)
+            .enqueue_catalog_media(&session, &item, &version, source, None, None)
             .ok()??
     };
     engine.prefer_playing(&id);
@@ -311,6 +311,7 @@ pub async fn cached_prefix(
     let tail = if missing {
         let mut request = engine
             .client
+            .http
             .get(source.url().ok()?)
             .headers(source.request_headers().ok()?)
             .header(header::RANGE, format!("bytes={tail_start}-{end}"));
@@ -319,7 +320,7 @@ pub async fn cached_prefix(
         {
             request = request.header(header::IF_RANGE, validator);
         }
-        let tail = request.send().await.ok()?;
+        let tail = engine.client.send(request).await.ok()?;
         if tail.status() != StatusCode::PARTIAL_CONTENT
             || text_header(tail.headers(), "content-range").and_then(|v| parse_content_range(&v))
                 != Some((tail_start, end, total))

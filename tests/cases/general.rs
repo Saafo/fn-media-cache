@@ -353,3 +353,282 @@ async fn generic_proxy_and_cache() {
     }));
     case("request logs contain neither credentials nor signed query strings");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn passcode_login_and_rate_limit() {
+    let origin = Origin::new(Mode::Generic);
+    let mut h = Harness::with_config(
+        std::slice::from_ref(&origin.url),
+        "admin_passcode=\"246810\"\n",
+    )
+    .await;
+
+    let health = h.send(&h.admin, "/health", Method::GET, &[], None).await;
+    assert_eq!(health.status, 200);
+    assert_eq!(health.json()["passcode_enabled"], true);
+
+    let ok = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"passcode": "246810"}).to_string()),
+        )
+        .await;
+    assert_eq!(ok.status, 200);
+    let session_token = ok.json()["token"].as_str().unwrap().to_owned();
+    assert!(!session_token.is_empty());
+
+    let stats = h
+        .send(
+            &h.admin,
+            "/api/stats",
+            Method::GET,
+            &[("authorization", &format!("Bearer {session_token}"))],
+            None,
+        )
+        .await;
+    assert_eq!(stats.status, 200);
+
+    for _ in 0..5 {
+        let bad = h
+            .send(
+                &h.admin,
+                "/api/login",
+                Method::POST,
+                &[("content-type", "application/json")],
+                Some(&json!({"passcode": "000000"}).to_string()),
+            )
+            .await;
+        assert_eq!(bad.status, 401);
+    }
+
+    let locked = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"passcode": "246810"}).to_string()),
+        )
+        .await;
+    assert_eq!(locked.status, 429);
+
+    h.stop(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connection_api_hot_reloads_alternates_and_passcode() {
+    let primary = Origin::new(Mode::Generic);
+    let backup = Origin::new(Mode::Generic);
+    let mut h = Harness::with_config(
+        std::slice::from_ref(&primary.url),
+        "admin_passcode=\"1234\"\n",
+    )
+    .await;
+
+    let login = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"passcode": "1234"}).to_string()),
+        )
+        .await;
+    assert_eq!(login.status, 200);
+    let old_token = login.json()["token"].as_str().unwrap().to_owned();
+
+    let current = h
+        .send(
+            &h.admin,
+            "/api/connection",
+            Method::GET,
+            &[("authorization", &format!("Bearer {old_token}"))],
+            None,
+        )
+        .await;
+    assert_eq!(current.status, 200);
+    assert_eq!(current.json()["upstream"], primary.url);
+    assert_eq!(current.json()["upstream_alternates"], json!([]));
+    assert_eq!(current.json()["admin_passcode"], "1234");
+
+    let bad = h
+        .send(
+            &h.admin,
+            "/api/connection",
+            Method::POST,
+            &[
+                ("authorization", &format!("Bearer {old_token}")),
+                ("content-type", "application/json"),
+            ],
+            Some(
+                &json!({"upstream_alternates": ["not-a-url"], "admin_passcode": "5678"})
+                    .to_string(),
+            ),
+        )
+        .await;
+    assert_eq!(bad.status, 400);
+
+    // Issue two QR tickets before rotating the passcode.
+    let admin_token = fs::read_to_string(h.root().join("data/admin-token")).unwrap();
+    let admin_auth = format!("Bearer {}", admin_token.trim());
+    let ticket_a = h
+        .send(
+            &h.admin,
+            "/api/qr-ticket",
+            Method::POST,
+            &[
+                ("authorization", &admin_auth),
+                ("content-type", "application/json"),
+            ],
+            Some("{}"),
+        )
+        .await;
+    assert_eq!(ticket_a.status, 200);
+    let code_a = ticket_a.json()["ticket"].as_str().unwrap().to_owned();
+    assert_eq!(code_a.len(), 24);
+
+    let ticket_b = h
+        .send(
+            &h.admin,
+            "/api/qr-ticket",
+            Method::POST,
+            &[
+                ("authorization", &admin_auth),
+                ("content-type", "application/json"),
+            ],
+            Some("{}"),
+        )
+        .await;
+    assert_eq!(ticket_b.status, 200);
+    let code_b = ticket_b.json()["ticket"].as_str().unwrap().to_owned();
+
+    // First redemption succeeds; replaying the same ticket is rejected.
+    let qr_login = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"ticket": code_a}).to_string()),
+        )
+        .await;
+    assert_eq!(qr_login.status, 200);
+    assert_eq!(qr_login.json()["token"], old_token);
+
+    let replay = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"ticket": code_a}).to_string()),
+        )
+        .await;
+    assert_eq!(replay.status, 401);
+
+    let updated = h
+        .send(
+            &h.admin,
+            "/api/connection",
+            Method::POST,
+            &[
+                ("authorization", &format!("Bearer {old_token}")),
+                ("content-type", "application/json"),
+            ],
+            Some(
+                &json!({
+                    "upstream_alternates": [format!("{}/", backup.url)],
+                    "admin_passcode": "5678",
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+    assert_eq!(updated.status, 200);
+    let body = updated.json();
+    assert_eq!(
+        body["connection"]["upstream_alternates"],
+        json!([backup.url])
+    );
+    assert_eq!(body["connection"]["admin_passcode"], "5678");
+    let new_token = body["token"].as_str().unwrap().to_owned();
+    assert_ne!(new_token, old_token);
+
+    // Passcode change invalidates outstanding QR tickets too.
+    let invalidated_ticket = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"ticket": code_b}).to_string()),
+        )
+        .await;
+    assert_eq!(invalidated_ticket.status, 401);
+
+    // Old session token is invalidated immediately; new session token keeps working.
+    let stale = h
+        .send(
+            &h.admin,
+            "/api/connection",
+            Method::GET,
+            &[("authorization", &format!("Bearer {old_token}"))],
+            None,
+        )
+        .await;
+    assert_eq!(stale.status, 401);
+
+    let routes = h
+        .send(
+            &h.admin,
+            "/api/routes",
+            Method::GET,
+            &[("authorization", &format!("Bearer {new_token}"))],
+            None,
+        )
+        .await;
+    assert_eq!(routes.status, 200);
+    let routes_json = routes.json();
+    let route_origins: Vec<&str> = routes_json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["origin"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        route_origins,
+        vec![primary.url.as_str(), backup.url.as_str()]
+    );
+
+    let relogin_old = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"passcode": "1234"}).to_string()),
+        )
+        .await;
+    assert_eq!(relogin_old.status, 401);
+
+    let relogin_new = h
+        .send(
+            &h.admin,
+            "/api/login",
+            Method::POST,
+            &[("content-type", "application/json")],
+            Some(&json!({"passcode": "5678"}).to_string()),
+        )
+        .await;
+    assert_eq!(relogin_new.status, 200);
+    assert_eq!(relogin_new.json()["token"], new_token);
+
+    let persisted = fs::read_to_string(&h.config).unwrap();
+    assert!(persisted.contains(&backup.url));
+    assert!(persisted.contains("admin_passcode = \"5678\""));
+
+    h.stop(false).await;
+}

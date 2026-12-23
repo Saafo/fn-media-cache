@@ -206,9 +206,10 @@ impl Store {
         item: &MediaItem,
         version: &crate::fntv::FileVersion,
         source: &Source,
-        explicit: bool,
-        paused: bool,
+        manual_pause: Option<bool>,
+        reused: Option<&str>,
     ) -> Result<Option<String>> {
+        let explicit = manual_pause.is_some();
         let mut db = self.db.lock().unwrap();
         let transaction = db.transaction()?;
         if !explicit && Self::is_retired(&transaction, version)? {
@@ -217,8 +218,21 @@ impl Store {
         if !explicit && is_suppressed(&transaction, &session.id, &item.guid)? {
             bail!("automatic download suppressed");
         }
-        let download =
-            Self::enqueue_download(&transaction, source, Some(&version.account_key), paused)?;
+        let download = if let Some(id) = reused {
+            let valid:bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM downloads WHERE id=?1 AND state='complete' AND file_version=?2 AND downloaded=total AND total=?3)",
+                params![id,version.fingerprint,version.size],|row|row.get(0))?;
+            if !valid {
+                bail!("cache changed while binding download");
+            }
+            id.to_owned()
+        } else {
+            Self::enqueue_download(
+                &transaction,
+                source,
+                Some(&version.account_key),
+                manual_pause.unwrap_or(false),
+            )?
+        };
         let state: String = transaction.query_row(
             "SELECT state FROM downloads WHERE id=?1",
             [&download],
@@ -585,7 +599,7 @@ impl Store {
     }
 }
 
-fn is_suppressed(db: &Connection, session: &str, item: &str) -> Result<bool> {
+pub(crate) fn is_suppressed(db: &Connection, session: &str, item: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM prefetch_suppressions WHERE session_id=?1 AND item_guid=?2
           UNION ALL SELECT 1 FROM managed_media WHERE session_id=?1 AND item_guid=?2 AND suppressed=1)",

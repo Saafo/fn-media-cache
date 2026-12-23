@@ -46,7 +46,7 @@ pub struct Segment {
 }
 
 impl Store {
-    pub fn open(root: &Path, upstream: &str) -> Result<Self> {
+    pub fn open(root: &Path, cache_dir: &Path, upstream: &str) -> Result<Self> {
         let path = root.join("state.sqlite3");
         let db = Connection::open(&path)?;
         private_file(&path)?;
@@ -144,17 +144,65 @@ impl Store {
             "UPDATE downloads SET state='queued', error=NULL WHERE state='downloading'",
             [],
         )?;
+        let previous_cache_dir: Option<String> = db
+            .query_row(
+                "SELECT value FROM settings WHERE key='cache_dir'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current_cache_dir = cache_dir.to_string_lossy().into_owned();
+        let cache_dir_changed = previous_cache_dir
+            .as_deref()
+            .is_some_and(|prev| prev != current_cache_dir);
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES ('cache_dir', ?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            [&current_cache_dir],
+        )?;
         let store = Self {
             db: Mutex::new(db),
-            cache: root.join("cache"),
+            cache: cache_dir.to_path_buf(),
         };
         store.initialize_automation()?;
+        if cache_dir_changed {
+            store.reconcile_after_cache_dir_change()?;
+        }
         for item in store.list()? {
             if item.state != "removed" || !store.prune_removed(&item)? {
                 store.save_session(&item.source)?;
             }
         }
         Ok(store)
+    }
+
+    fn reconcile_after_cache_dir_change(&self) -> Result<()> {
+        let items = self.list()?;
+        let db = self.db.lock().unwrap();
+        for item in items {
+            if item.state == "complete" {
+                if !self.file(&item.id, false).is_file() {
+                    db.execute(
+                        "UPDATE downloads SET state='removed', downloaded=0 WHERE id=?1",
+                        [&item.id],
+                    )?;
+                    db.execute(
+                        "DELETE FROM playback_ranges WHERE download_id=?1",
+                        [&item.id],
+                    )?;
+                }
+            } else if item.state != "removed"
+                && item.downloaded > 0
+                && !self.file(&item.id, true).is_file()
+            {
+                db.execute("UPDATE downloads SET downloaded=0 WHERE id=?1", [&item.id])?;
+                db.execute(
+                    "DELETE FROM playback_ranges WHERE download_id=?1",
+                    [&item.id],
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub fn file(&self, id: &str, partial: bool) -> PathBuf {
@@ -307,6 +355,9 @@ impl Store {
             let name = entry.file_name();
             let name = name.to_string_lossy();
             if name == format!("{id}.part") || name == format!("{id}.bin") {
+                continue;
+            }
+            if !crate::config::is_cache_file_name(&name) {
                 continue;
             }
             if entry.file_type()?.is_file() {

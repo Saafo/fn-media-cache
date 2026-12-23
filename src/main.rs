@@ -22,8 +22,10 @@ mod scheduler;
 mod segments;
 mod server;
 mod session_recovery;
+mod shared_cache;
 mod store;
 mod transfers;
+mod upstream;
 
 use std::{
     fs,
@@ -38,7 +40,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use fs2::FileExt;
 
-use config::{Config, private_dir, private_file};
+use config::{Config, ensure_cache_dir_ready, private_dir, private_file};
 use engine::Engine;
 
 #[derive(Parser)]
@@ -98,7 +100,7 @@ async fn main() -> Result<()> {
             parent_pipe,
         } => {
             let config = config.unwrap_or_else(|| config::configuration_path(Path::new(".")));
-            if let Err(error) = serve(Config::load(&config)?, parent_pipe).await {
+            if let Err(error) = serve(&config, parent_pipe).await {
                 event!("service stopped with error: {error}");
                 return Err(error);
             }
@@ -118,9 +120,10 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-async fn serve(config: Config, parent_pipe: bool) -> Result<()> {
+async fn serve(path: &Path, parent_pipe: bool) -> Result<()> {
+    let config = Config::load(path)?;
     private_dir(&config.data_dir)?;
-    private_dir(&config.data_dir.join("cache"))?;
+    let cache_dir = ensure_cache_dir_ready(&config)?;
     private_dir(&config.data_dir.join("logs"))?;
     let lock_path = config.data_dir.join("instance.lock");
     let lock = fs::OpenOptions::new()
@@ -159,14 +162,19 @@ async fn serve(config: Config, parent_pipe: bool) -> Result<()> {
     if token.len() < 32 {
         bail!("management token file is invalid");
     }
-    let store = store::Store::open(&config.data_dir, config.upstream.trim_end_matches('/'))?;
+    let store = store::Store::open(
+        &config.data_dir,
+        &cache_dir,
+        config.upstream.trim_end_matches('/'),
+    )?;
     let proxy_listener = tokio::net::TcpListener::bind(config.proxy_listen)
         .await
         .context("cannot bind proxy listener")?;
     let admin_listener = tokio::net::TcpListener::bind(config.admin_listen)
         .await
         .context("cannot bind management listener")?;
-    let engine = Engine::new(config, store, token)?;
+    let files = shared_cache::Candidate::load(&config, path.parent().unwrap_or(Path::new(".")));
+    let engine = Engine::new(path.to_path_buf(), config, store, token, files)?;
     if parent_pipe {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "ready")?;
@@ -197,6 +205,13 @@ async fn serve(config: Config, parent_pipe: bool) -> Result<()> {
     let mut worker = tokio::spawn(engine.clone().worker());
     let mut scheduler = tokio::spawn(engine.clone().scheduler());
     let power = tokio::spawn(power::monitor(engine.clone()));
+    let recovery = engine.clone();
+    let health = tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            recovery.client.recover_primary().await;
+        }
+    });
     let result = tokio::select! {
         result = shutdown_signal() => result.context("cannot listen for shutdown signal"),
         result = parent_closed(parent_pipe) => result.context("cannot watch desktop parent pipe"),
@@ -206,6 +221,7 @@ async fn serve(config: Config, parent_pipe: bool) -> Result<()> {
         _ = &mut scheduler => Err(anyhow::anyhow!("scheduler stopped unexpectedly")),
     };
     cancel.cancel();
+    health.abort();
     let _ = power.await;
     event!("service shutdown requested; ok={}", result.is_ok());
     // Avoid waiting forever for an abandoned client. Drop aborts only after cooperative shutdown.

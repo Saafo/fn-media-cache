@@ -63,6 +63,31 @@ impl Engine {
         source: &Source,
         version: &FileVersion,
         allow_samples: bool,
+        mode: crate::shared_cache::Import<'_>,
+    ) -> Result<Option<String>> {
+        if let Some(id) = self.store.shared_file(version)? {
+            if self.authorize_native(source, version.size).await.is_some() {
+                return Ok(Some(id));
+            }
+            return Ok(None);
+        }
+        if let Some(id) = self
+            .match_reindexed_file(source, version, allow_samples)
+            .await?
+        {
+            return Ok(Some(id));
+        }
+        Ok(self
+            .import_cached_file(source, version, allow_samples, mode)
+            .await
+            .unwrap_or_default())
+    }
+
+    async fn match_reindexed_file(
+        &self,
+        source: &Source,
+        version: &FileVersion,
+        allow_samples: bool,
     ) -> Result<Option<String>> {
         let (candidate, previously_matched) = {
             let db = self.store.db.lock().unwrap();
@@ -154,7 +179,7 @@ impl Engine {
         Ok(changed.then_some(id))
     }
 
-    async fn samples_match(
+    pub(crate) async fn samples_match(
         &self,
         source: &Source,
         size: u64,

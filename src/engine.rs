@@ -1,6 +1,8 @@
 use std::{
     collections::{HashMap, VecDeque},
+    fs,
     net::IpAddr,
+    path::PathBuf,
     sync::{
         Arc, Mutex, RwLock,
         atomic::{AtomicU64, Ordering},
@@ -12,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use axum::http::{HeaderMap, header};
 use futures_util::StreamExt;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, sync::Notify};
 use tokio_util::sync::CancellationToken;
 
@@ -57,11 +60,149 @@ pub struct ProgressEvent {
     pub media_hash: Option<String>,
 }
 
+#[derive(Default)]
+pub struct LoginLimiter {
+    failures: VecDeque<Instant>,
+    locked_until: Option<Instant>,
+}
+
+impl LoginLimiter {
+    pub fn check_locked(&mut self, now: Instant) -> bool {
+        if let Some(until) = self.locked_until {
+            if now < until {
+                return true;
+            }
+            self.locked_until = None;
+            self.failures.clear();
+        }
+        false
+    }
+
+    pub fn record_failure(&mut self, now: Instant) {
+        let cutoff = now.checked_sub(Duration::from_secs(60)).unwrap_or(now);
+        while self.failures.front().is_some_and(|time| *time < cutoff) {
+            self.failures.pop_front();
+        }
+        self.failures.push_back(now);
+        if self.failures.len() >= 5 {
+            self.locked_until = Some(now + Duration::from_secs(30));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.failures.clear();
+        self.locked_until = None;
+    }
+}
+
+#[derive(Clone)]
+pub struct LiveAuth {
+    pub passcode: Option<String>,
+    pub web_token: Option<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ConnectionInfo {
+    pub upstream: String,
+    pub upstream_alternates: Vec<String>,
+    pub proxy_port: u16,
+    pub admin_port: u16,
+    pub lan_access: bool,
+    pub admin_passcode: String,
+    pub cache_dir: String,
+    pub custom_cache_dir: bool,
+}
+
+pub enum ConnectionError {
+    Invalid(&'static str),
+    Storage,
+}
+
+pub fn derive_web_token(token: &str, passcode: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"fn-media-cache-web-session:");
+    hasher.update(token.as_bytes());
+    hasher.update(b":");
+    hasher.update(passcode.as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Default)]
+pub struct QrTickets {
+    entries: VecDeque<QrTicketEntry>,
+}
+
+struct QrTicketEntry {
+    digest: [u8; 32],
+    web_token: String,
+    expires_at: Instant,
+}
+
+const QR_TICKET_TTL: Duration = Duration::from_secs(120);
+const QR_TICKET_MAX_ACTIVE: usize = 8;
+
+impl QrTickets {
+    fn digest(ticket: &str) -> [u8; 32] {
+        Sha256::digest(ticket.as_bytes()).into()
+    }
+
+    pub fn issue(&mut self, web_token: String, now: Instant) -> (String, u64) {
+        self.entries.retain(|entry| entry.expires_at > now);
+        while self.entries.len() >= QR_TICKET_MAX_ACTIVE {
+            self.entries.pop_front();
+        }
+        let raw = uuid::Uuid::new_v4().simple().to_string();
+        let ticket = raw[..24].to_owned();
+        self.entries.push_back(QrTicketEntry {
+            digest: Self::digest(&ticket),
+            web_token,
+            expires_at: now + QR_TICKET_TTL,
+        });
+        (ticket, QR_TICKET_TTL.as_secs())
+    }
+
+    pub fn redeem(&mut self, ticket: &str, expected_web_token: &str, now: Instant) -> bool {
+        self.entries.retain(|entry| entry.expires_at > now);
+        if ticket.len() != 24 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+        let candidate = Self::digest(ticket);
+        let found = self.entries.iter().position(|entry| {
+            entry
+                .digest
+                .iter()
+                .zip(candidate.iter())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+        });
+        let Some(index) = found else {
+            return false;
+        };
+        let entry = self.entries.remove(index).unwrap();
+        entry.web_token == expected_web_token
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
 pub struct Engine {
+    pub config_path: PathBuf,
     pub config: Config,
+    pub live_alternates: RwLock<Vec<String>>,
+    pub live_auth: RwLock<LiveAuth>,
+    config_lock: Mutex<()>,
+    pub shared_files: Vec<crate::shared_cache::Candidate>,
     pub store: Store,
-    pub client: reqwest::Client,
+    pub client: crate::upstream::Upstream,
     pub token: String,
+    pub login_limiter: Mutex<LoginLimiter>,
+    pub qr_tickets: Mutex<QrTickets>,
     pub observations: Mutex<VecDeque<Observation>>,
     pub proxy_requests: Mutex<crate::proxy_requests::History>,
     pub history_metadata: crate::local_history::Metadata,
@@ -97,7 +238,13 @@ enum DownloadAttempt {
 }
 
 impl Engine {
-    pub fn new(config: Config, store: Store, token: String) -> Result<Arc<Self>> {
+    pub fn new(
+        config_path: PathBuf,
+        config: Config,
+        store: Store,
+        token: String,
+        shared_files: Vec<crate::shared_cache::Candidate>,
+    ) -> Result<Arc<Self>> {
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
@@ -109,14 +256,31 @@ impl Engine {
             .no_deflate()
             .no_zstd()
             .build()?;
+        let client = crate::upstream::Upstream::new(client, config.download_origins());
         let policy = store.policy()?;
         policy.validate()?;
+        let live_alternates = config.upstream_alternates.clone();
+        let web_token = config
+            .admin_passcode
+            .as_deref()
+            .map(|passcode| derive_web_token(&token, passcode));
+        let live_auth = LiveAuth {
+            passcode: config.admin_passcode.clone(),
+            web_token,
+        };
         Ok(Arc::new(Self {
+            config_path,
             routes: Routes::new(&config),
+            shared_files,
             config,
+            live_alternates: RwLock::new(live_alternates),
+            live_auth: RwLock::new(live_auth),
+            config_lock: Mutex::new(()),
             store,
             client,
             token,
+            login_limiter: Mutex::new(LoginLimiter::default()),
+            qr_tickets: Mutex::new(QrTickets::default()),
             observations: Mutex::new(VecDeque::new()),
             proxy_requests: Mutex::new(crate::proxy_requests::History::default()),
             history_metadata: Default::default(),
@@ -258,6 +422,7 @@ impl Engine {
         }
         let response = self
             .client
+            .http
             .head(source.url().ok()?)
             .headers(source.request_headers().ok()?)
             .send()
@@ -532,6 +697,7 @@ impl Engine {
         };
         let mut request = self
             .client
+            .http
             .get(source.url().context("invalid saved source")?)
             .headers(source.request_headers().context("invalid saved headers")?);
         if resume_at > 0 || native.is_some() {
@@ -541,7 +707,10 @@ impl Engine {
                 request = request.header(header::IF_RANGE, validator.as_ref().unwrap());
             }
         }
-        let Some(response) = self.background_request(&item.id, request.send()).await? else {
+        let Some(response) = self
+            .background_request(&item.id, self.client.send(request))
+            .await?
+        else {
             return Ok(DownloadAttempt::Reopen);
         };
         let response =
@@ -797,11 +966,136 @@ impl Engine {
             .saturating_sub(existing)
             .saturating_add(self.disk_reserve());
         if occupied.saturating_add(total) > self.cache_limit()
-            || fs2::available_space(&self.config.data_dir)? < needed
+            || fs2::available_space(self.config.effective_cache_dir())? < needed
         {
             bail!(CapacityError);
         }
         Ok(())
+    }
+
+    pub fn connection_info(&self) -> ConnectionInfo {
+        let alternates = self.live_alternates.read().unwrap().clone();
+        let passcode = self
+            .live_auth
+            .read()
+            .unwrap()
+            .passcode
+            .clone()
+            .unwrap_or_default();
+        let cache_dir = self
+            .config
+            .cache_dir
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| self.config.data_dir.join("cache").display().to_string());
+        ConnectionInfo {
+            upstream: self.config.upstream.clone(),
+            upstream_alternates: alternates,
+            proxy_port: self.config.proxy_listen.port(),
+            admin_port: self.config.admin_listen.port(),
+            lan_access: !self.config.proxy_listen.ip().is_loopback(),
+            admin_passcode: passcode,
+            cache_dir,
+            custom_cache_dir: self.config.cache_dir.is_some(),
+        }
+    }
+
+    pub fn update_connection(
+        &self,
+        upstream_alternates: Vec<String>,
+        admin_passcode: Option<String>,
+    ) -> std::result::Result<(ConnectionInfo, Option<String>, bool), ConnectionError> {
+        let cleaned_alternates: Vec<String> = upstream_alternates
+            .into_iter()
+            .map(|value| value.trim().trim_end_matches('/').to_owned())
+            .filter(|value| !value.is_empty())
+            .collect();
+        if cleaned_alternates.len() > 7 {
+            return Err(ConnectionError::Invalid("最多支持 7 个备用地址"));
+        }
+        for value in &cleaned_alternates {
+            let Ok(origin) = reqwest::Url::parse(value) else {
+                return Err(ConnectionError::Invalid(
+                    "备用地址需为完整的 http:// 或 https:// 域名（不含路径）",
+                ));
+            };
+            if !matches!(origin.scheme(), "http" | "https")
+                || origin.host_str().is_none()
+                || !origin.username().is_empty()
+                || origin.password().is_some()
+                || origin.path() != "/"
+                || origin.query().is_some()
+                || origin.fragment().is_some()
+            {
+                return Err(ConnectionError::Invalid(
+                    "备用地址需为完整的 http:// 或 https:// 域名（不含路径）",
+                ));
+            }
+        }
+
+        let _guard = self.config_lock.lock().unwrap();
+        let current_passcode = self.live_auth.read().unwrap().passcode.clone();
+        let next_passcode = match admin_passcode {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    if !self.config.admin_listen.ip().is_loopback() {
+                        return Err(ConnectionError::Invalid(
+                            "局域网管理开启时必须设置 4 到 6 位密码",
+                        ));
+                    }
+                    None
+                } else if !(4..=6).contains(&trimmed.len())
+                    || !trimmed.bytes().all(|byte| byte.is_ascii_graphic())
+                {
+                    return Err(ConnectionError::Invalid(
+                        "管理密码需要 4 到 6 位数字、字母或符号",
+                    ));
+                } else {
+                    Some(trimmed.to_owned())
+                }
+            }
+            None => current_passcode.clone(),
+        };
+
+        let raw_toml =
+            fs::read_to_string(&self.config_path).map_err(|_| ConnectionError::Storage)?;
+        let mut disk_config: Config =
+            toml::from_str(&raw_toml).map_err(|_| ConnectionError::Storage)?;
+        disk_config.upstream_alternates = cleaned_alternates.clone();
+        disk_config.admin_passcode = next_passcode.clone();
+        disk_config
+            .validate()
+            .map_err(|_| ConnectionError::Invalid("连接配置校验失败"))?;
+        let serialized =
+            toml::to_string_pretty(&disk_config).map_err(|_| ConnectionError::Storage)?;
+        let temp = self.config_path.with_extension("new");
+        fs::write(&temp, serialized.as_bytes()).map_err(|_| ConnectionError::Storage)?;
+        crate::config::private_file(&temp).map_err(|_| ConnectionError::Storage)?;
+        fs::rename(&temp, &self.config_path).map_err(|_| ConnectionError::Storage)?;
+
+        let origins = disk_config.download_origins();
+        self.client.set_origins(origins.clone());
+        self.routes.set_origins(origins);
+        *self.live_alternates.write().unwrap() = cleaned_alternates;
+        let passcode_changed = next_passcode != current_passcode;
+        let next_web_token = next_passcode
+            .as_deref()
+            .map(|passcode| derive_web_token(&self.token, passcode));
+        *self.live_auth.write().unwrap() = LiveAuth {
+            passcode: next_passcode,
+            web_token: next_web_token.clone(),
+        };
+        if passcode_changed {
+            self.login_limiter.lock().unwrap().clear();
+            self.qr_tickets.lock().unwrap().clear();
+        }
+        crate::event!(
+            "connection updated live alternates={} passcode_changed={}",
+            self.live_alternates.read().unwrap().len(),
+            passcode_changed
+        );
+        Ok((self.connection_info(), next_web_token, passcode_changed))
     }
 
     fn interrupt(&self, item: &Download) -> Result<()> {

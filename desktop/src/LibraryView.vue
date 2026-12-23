@@ -1,26 +1,31 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
-import { errorText, get, post } from './api'
-import type { MediaItem, Session, Snapshot } from './api'
-import { jobStates, jobTitle, waitingStates } from './downloads'
+import { copyText, errorText, get, isDesktop, post } from './api'
+import type { DesktopStatus, MediaItem, Session, Snapshot } from './api'
+import { episodeNumber, jobStates } from './downloads'
 
 type CatalogLocation = { mode: 'search' | 'browse'; value: string; page: number; title: string; kind?: string }
 const queueBatchSize = 20
 
-const props = defineProps<{ snapshot: Snapshot; visible: boolean }>()
-const emit = defineEmits<{ refresh: [] }>()
+const props = defineProps<{ snapshot: Snapshot; desktop?: DesktopStatus; visible: boolean }>()
+const emit = defineEmits<{
+  refresh: []
+  notice: [message: string, kind?: 'info' | 'success' | 'error']
+  showSettings: []
+}>()
+
 const sessions = shallowRef<Session[]>([])
 const session = ref('')
 const query = ref('')
 const queryInput = ref<HTMLInputElement>()
 const status = ref('')
-const selectionStatus = ref('')
 const location = ref<CatalogLocation>(initialLocation())
 const history = ref<CatalogLocation[]>([])
 const items = shallowRef<MediaItem[]>([])
 const selected = ref(new Set<string>())
 const seasonEpisodes = ref(new Map<string, string[]>())
 const selecting = ref(false)
+const quickBusy = ref('')
 const resultsScroll = ref<HTMLElement>()
 const resultsTable = ref<HTMLTableElement>()
 let selectionAnchor = ''
@@ -30,29 +35,34 @@ const submitting = ref(false)
 let readingSessions = false
 let requestSequence = 0
 
-const sessionNames: Record<string, string> = { needs_login: '请重新登录', offline: '暂不可用', needs_attention: '待验证' }
+const sessionNames: Record<string, string> = {
+  needs_login: '会话已过期，请在播放器重新登录',
+  offline: '当前会话暂不可用',
+  needs_attention: '会话待验证，请在播放器打开一次',
+}
 const locationTitle = (view: CatalogLocation) => view.title || (view.value ? `搜索「${view.value}」` : '媒体库')
 const crumbs = computed(() => {
   const trail = [...history.value, location.value]
   if (trail[0].mode === 'search' && trail[0].value) trail.unshift(initialLocation())
   return trail
 })
-const queue = computed(() => {
-  const jobs = props.snapshot.downloads
-  return [...jobs.filter(job => job.state === 'downloading'), ...jobs.filter(job => waitingStates.has(job.state))]
+const currentSession = computed(() => sessions.value.find(entry => entry.id === session.value))
+const sessionWarning = computed(() => {
+  const current = currentSession.value
+  if (!current) return ''
+  return sessionNames[current.status] ?? ''
 })
-const queueRows = computed(() => queue.value.slice(0, 4).map(job => ({
-  id: job.id,
-  title: jobTitle(job, props.snapshot.automation.managed.filter(entry => entry.download_id === job.id)),
-  state: jobStates[job.state] + (job.state === 'downloading' && job.total ? ` · ${Math.floor(100 * job.downloaded / job.total)}%` : ''),
-})))
 const indexedJobs = computed(() => {
   const jobs = new Map(props.snapshot.downloads.map(job => [job.id, job]))
-  return new Map(props.snapshot.automation.managed.filter(entry => entry.session_id === session.value)
-    .map(entry => [entry.item.guid, jobs.get(entry.download_id)]))
+  return new Map(
+    props.snapshot.automation.managed
+      .filter(entry => entry.session_id === session.value)
+      .map(entry => [entry.item.guid, jobs.get(entry.download_id)]),
+  )
 })
-const busy = computed(() => loading.value || submitting.value || selecting.value)
+const busy = computed(() => loading.value || submitting.value || selecting.value || Boolean(quickBusy.value))
 const selectableRows = computed(() => items.value.filter(canSelect))
+const queueablePlayableItems = computed(() => items.value.filter(item => playable(item) && canQueue(item.guid)))
 const pageSelected = computed(() => selectableRows.value.length > 0 && selectableRows.value.every(checked))
 const pagePartial = computed(() => !pageSelected.value && selectableRows.value.some(item => checked(item) || partial(item)))
 
@@ -75,9 +85,8 @@ function changeSession(id: string) {
   selected.value.clear()
   seasonEpisodes.value.clear()
   selectionAnchor = ''
-  selectionStatus.value = ''
   if (id) void load(location.value)
-  else status.value = '请先让播放器通过代理登录。'
+  else status.value = ''
 }
 
 async function pollSessions() {
@@ -89,7 +98,6 @@ async function pollSessions() {
     sessions.value = next
     if (!next.length) {
       changeSession('')
-      status.value = '请先让播放器通过代理登录。'
     } else if (!next.some(value => value.id === session.value)) {
       changeSession(next[0].id)
     }
@@ -103,17 +111,17 @@ async function pollSessions() {
 watch(() => props.snapshot, pollSessions)
 watch(() => props.visible, pollSessions, { immediate: true })
 
-function itemType(item: MediaItem) {
-  const types: Record<string, string> = { TV: '剧集', Season: '季', Movie: '电影', Video: '视频', Directory: '目录', MediaDB: '媒体库' }
+function itemTag(item: MediaItem) {
+  const types: Record<string, string> = {
+    TV: '剧集', Season: '季', Movie: '电影', Video: '视频', Directory: '目录', MediaDB: '媒体库',
+  }
   if (item.kind !== 'Episode') return types[item.kind] || item.kind
-  const episode = item.episode_number ? `第 ${item.episode_number} 集` : '剧集'
-  return item.season_number ? `第 ${item.season_number} 季 · ${episode}` : episode
+  return episodeNumber(item) || '剧集'
 }
 
-function itemStatus(item: MediaItem) {
+function itemJob(item: MediaItem) {
   const job = indexedJobs.value.get(item.guid)
-  if (job && job.state !== 'removed') return jobStates[job.state]
-  return item.watched ? '已看' : '—'
+  return job && job.state !== 'removed' ? job : undefined
 }
 
 const playable = (item: MediaItem) => ['Episode', 'Movie', 'Video'].includes(item.kind)
@@ -122,7 +130,7 @@ async function load(next: CatalogLocation, nextHistory = history.value) {
   if (!session.value || submitting.value || selecting.value) return
   const request = ++requestSequence
   loading.value = true
-  status.value = '读取中…'
+  status.value = '正在加载…'
   try {
     const base = { session_id: session.value, page: next.page }
     const result = next.mode === 'search'
@@ -139,7 +147,7 @@ async function load(next: CatalogLocation, nextHistory = history.value) {
     if (next.kind === 'Season' && !result.has_more) {
       seasonEpisodes.value.set(next.value, result.items.filter(item => item.kind === 'Episode').map(item => item.guid))
     }
-    status.value = result.items.length ? '' : '没有找到影片。'
+    status.value = result.items.length ? '' : '没有找到匹配影片'
   } catch (error) {
     if (request === requestSequence) status.value = errorText(error)
   } finally {
@@ -148,7 +156,6 @@ async function load(next: CatalogLocation, nextHistory = history.value) {
 }
 
 function search() {
-  selectionStatus.value = ''
   void load({ ...initialLocation(), value: query.value.trim() }, [])
 }
 
@@ -204,13 +211,12 @@ async function loadSeason(guid: string, sessionId: string) {
     if (sessionId !== session.value) return []
     page++
   } while (page <= 1000)
-  throw new Error('分集列表未读取完整。')
+  throw new Error('分集列表未读取完整')
 }
 
 async function selectRows(rows: MediaItem[], value: boolean) {
   if (!session.value || busy.value || !rows.length) return
   selecting.value = true
-  selectionStatus.value = ''
   const sessionId = session.value
   try {
     for (const item of rows) {
@@ -227,7 +233,7 @@ async function selectRows(rows: MediaItem[], value: boolean) {
       }
     }
   } catch (error) {
-    if (sessionId === session.value) selectionStatus.value = errorText(error)
+    if (sessionId === session.value) emit('notice', errorText(error), 'error')
   } finally {
     if (sessionId === session.value) selecting.value = false
   }
@@ -253,7 +259,6 @@ function selectRange(item: MediaItem, extend: boolean) {
 function toggleCheckbox(event: MouseEvent, item?: MediaItem) {
   const input = event.currentTarget as HTMLInputElement
   const wasChecked = item ? checked(item) : pageSelected.value
-  // Native activation toggles before the click handler. Restore the current selection until it updates.
   input.checked = wasChecked
   input.indeterminate = item ? partial(item) : pagePartial.value
   if (item) selectRange(item, event.shiftKey)
@@ -292,15 +297,11 @@ function listKeys(event: KeyboardEvent) {
 function clearSelection() {
   selected.value.clear()
   selectionAnchor = ''
-  selectionStatus.value = ''
 }
 
-async function enqueue() {
-  if (busy.value || !selected.value.size) return
-  submitting.value = true
-  selectionStatus.value = ''
+async function enqueueGuids(guids: string[], fromSelection = false) {
+  if (!session.value || !guids.length) return
   const request = requestSequence
-  const guids = [...selected.value]
   const sessionId = session.value
   let added = 0
   let skipped = 0
@@ -310,7 +311,7 @@ async function enqueue() {
     for (let offset = 0; offset < guids.length; offset += queueBatchSize) {
       const batch = guids.slice(offset, offset + queueBatchSize).filter(guid => {
         if (canQueue(guid)) return true
-        selected.value.delete(guid)
+        if (fromSelection) selected.value.delete(guid)
         skipped++
         return false
       })
@@ -332,108 +333,288 @@ async function enqueue() {
     interrupted = true
   } finally {
     if (request === requestSequence) {
-      submitting.value = false
       emit('refresh')
-      selectionStatus.value = [
-        added ? `已入队 ${added} 项。` : '',
-        skipped ? `跳过 ${skipped} 项已有任务。` : '',
-        failed ? `${failed} 项入队失败。` : '',
-        interrupted ? '入队中断，可重试剩余项。' : '',
-      ].join(' ')
+      const parts = [
+        added ? `已加入队列 ${added} 项` : '',
+        skipped ? `跳过 ${skipped} 项已有任务` : '',
+        failed ? `${failed} 项入队失败` : '',
+        interrupted ? '入队中断，可重试剩余项' : '',
+      ].filter(Boolean)
+      if (parts.length) emit('notice', parts.join('，'), failed || interrupted ? 'error' : 'success')
     }
   }
+}
+
+async function enqueueSelected() {
+  if (busy.value || !selected.value.size) return
+  submitting.value = true
+  try {
+    await enqueueGuids([...selected.value], true)
+  } finally {
+    submitting.value = false
+  }
+}
+
+async function quickCache(item: MediaItem) {
+  if (busy.value || !session.value) return
+  quickBusy.value = item.guid
+  try {
+    let guids = knownChoices(item)
+    if (!guids) {
+      guids = await loadSeason(item.guid, session.value)
+      seasonEpisodes.value.set(item.guid, guids)
+    }
+    const pending = guids.filter(canQueue)
+    if (!pending.length) {
+      emit('notice', '该内容已在队列或已缓存')
+      return
+    }
+    await enqueueGuids(pending)
+  } catch (error) {
+    emit('notice', errorText(error), 'error')
+  } finally {
+    quickBusy.value = ''
+  }
+}
+
+async function cacheAllRemaining() {
+  if (busy.value || !queueablePlayableItems.value.length) return
+  submitting.value = true
+  try {
+    await enqueueGuids(queueablePlayableItems.value.map(item => item.guid))
+  } finally {
+    submitting.value = false
+  }
+}
+
+function onRowClick(item: MediaItem, event: MouseEvent) {
+  if (busy.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('button, input, label, a')) return
+  if (!playable(item)) {
+    openItem(item)
+  } else if (canSelect(item)) {
+    selectRange(item, event.shiftKey)
+  }
+}
+
+async function copyProxy() {
+  if (!props.desktop?.proxy_address) return
+  const ok = await copyText(props.desktop.proxy_address)
+  emit('notice', ok ? '已复制播放器代理地址' : '复制失败', ok ? 'success' : 'error')
 }
 </script>
 
 <template>
-  <section data-view="library">
-    <header class="page-head"><h1 tabindex="-1">媒体库</h1></header>
-    <form id="catalog-search" class="toolbar catalog-search" @submit.prevent="search">
+  <section data-view="library" class="flex-view">
+    <header class="page-head">
+      <h1 tabindex="-1">媒体库</h1>
       <select
-        v-if="sessions.length > 1" aria-label="播放会话" :value="session" :disabled="busy"
+        v-if="sessions.length > 1"
+        class="session-select"
+        aria-label="播放会话"
+        :value="session"
+        :disabled="busy"
         @change="changeSession(($event.currentTarget as HTMLSelectElement).value)"
       >
         <option v-for="entry in sessions" :key="entry.id" :value="entry.id">
-          {{ entry.origin }} · {{ sessionNames[entry.status] || entry.id.slice(0, 6) }}
+          {{ entry.origin.replace(/^https?:\/\//, '') }} ({{ entry.id.slice(0, 6) }})
         </option>
       </select>
-      <input id="search-query" ref="queryInput" v-model="query" aria-label="片名" placeholder="搜索片名" maxlength="200" :disabled="!session || submitting || selecting">
-      <button
-        v-if="query || (location.mode === 'search' && location.value)"
-        type="button" aria-label="清除搜索" :disabled="!session || busy" @click="clearSearch"
-      >清除</button>
-      <button :disabled="!session || busy">搜索</button>
-    </form>
-    <div class="catalog-layout">
-      <div class="table-panel catalog-results">
-        <header class="panel-head catalog-header">
+    </header>
+
+    <!-- No Active Session Guidance -->
+    <div v-if="!sessions.length" class="card empty-card">
+      <strong>还没有已连接的播放会话</strong>
+      <p class="muted">先让飞牛播放器通过代理地址登录一次，片库会自动出现在这里</p>
+      <div v-if="isDesktop && desktop?.proxy_address" class="copy-bar">
+        <code>{{ desktop.proxy_address }}</code>
+        <button type="button" class="btn sm primary" @click="copyProxy">复制代理地址</button>
+      </div>
+    </div>
+
+    <template v-else>
+      <div v-if="sessionWarning" class="banner banner-warn compact-banner" role="status">
+        <div class="banner-body">
+          <strong>{{ sessionWarning }}</strong>
+        </div>
+      </div>
+
+      <form id="catalog-search" class="search-bar" @submit.prevent="search">
+        <div class="search-field">
+          <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+            <circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" />
+          </svg>
+          <input
+            id="search-query"
+            ref="queryInput"
+            v-model="query"
+            aria-label="搜索片名"
+            placeholder="搜索片名或剧集"
+            maxlength="200"
+            :disabled="!session || submitting || selecting"
+          >
+          <button
+            v-if="query || (location.mode === 'search' && location.value)"
+            type="button"
+            class="search-clear"
+            aria-label="清除搜索"
+            :disabled="!session || busy"
+            @click="clearSearch"
+          >×</button>
+        </div>
+        <button class="btn" :disabled="!session || busy">搜索</button>
+      </form>
+
+      <div class="table-card">
+        <header class="card-head catalog-head">
           <nav id="catalog-title" aria-label="媒体库路径">
-            <ol class="catalog-crumbs">
+            <ol class="crumbs">
               <li v-for="(crumb, index) in crumbs" :key="`${crumb.mode}:${crumb.value}`">
-                <span v-if="index" aria-hidden="true">›</span>
+                <span v-if="index" class="crumb-sep" aria-hidden="true">›</span>
                 <span v-if="index === crumbs.length - 1" aria-current="page">{{ locationTitle(crumb) }}</span>
-                <button v-else type="button" :disabled="busy" @click="openCrumb(index)">{{ locationTitle(crumb) }}</button>
+                <button v-else type="button" class="crumb-btn" :disabled="busy" @click="openCrumb(index)">
+                  {{ locationTitle(crumb) }}
+                </button>
               </li>
             </ol>
           </nav>
+          <button
+            v-if="location.kind === 'Season' && queueablePlayableItems.length > 1"
+            type="button"
+            class="btn sm"
+            :disabled="busy"
+            @click="cacheAllRemaining"
+          >缓存本页剩余（{{ queueablePlayableItems.length }}）</button>
         </header>
-        <p v-if="status" class="empty" role="status">{{ status }}</p>
+
+        <p v-if="status" class="empty-block muted" role="status">{{ status }}</p>
+
         <div v-if="items.length" ref="resultsScroll" class="table-scroll">
-          <table ref="resultsTable" aria-label="媒体库列表" tabindex="0" @keydown="listKeys">
-            <thead><tr>
-              <th scope="col" class="catalog-select">
-                <input
-                  v-if="selectableRows.length" type="checkbox" aria-label="全选当前页" title="全选当前页（⌘A / Ctrl+A）"
-                  :checked="pageSelected" :indeterminate="pagePartial" :aria-disabled="busy"
-                  @click="toggleCheckbox($event)"
-                >
-              </th>
-              <th scope="col">名称</th><th scope="col">集数 / 类型</th><th scope="col">状态</th>
-            </tr></thead>
-            <tbody id="catalog">
-              <tr v-for="item in items" :key="item.guid">
-                <td>
+          <table ref="resultsTable" class="data-table catalog-table" aria-label="媒体库列表" tabindex="0" @keydown="listKeys">
+            <thead>
+              <tr>
+                <th v-if="selectableRows.length" scope="col" class="col-check">
                   <input
-                    v-if="playable(item) || item.kind === 'Season'" :id="'pick-' + item.guid" type="checkbox"
-                    :aria-label="(item.kind === 'Season' ? '选择整季 ' : '选择 ') + (item.title || item.guid)" :data-guid="item.guid"
-                    :checked="checked(item)" :indeterminate="partial(item)" :disabled="!canSelect(item)" :aria-disabled="busy"
+                    type="checkbox"
+                    aria-label="全选当前页"
+                    :checked="pageSelected"
+                    :indeterminate="pagePartial"
+                    :aria-disabled="busy"
+                    @click="toggleCheckbox($event)"
+                  >
+                </th>
+                <th scope="col">名称</th>
+                <th scope="col" class="col-type">类型 / 集数</th>
+                <th scope="col" class="col-end">操作</th>
+              </tr>
+            </thead>
+            <tbody id="catalog">
+              <tr
+                v-for="item in items"
+                :key="item.guid"
+                class="clickable-row"
+                @click="onRowClick(item, $event)"
+              >
+                <td v-if="selectableRows.length" class="col-check">
+                  <input
+                    v-if="playable(item) || item.kind === 'Season'"
+                    :id="'pick-' + item.guid"
+                    type="checkbox"
+                    :aria-label="(item.kind === 'Season' ? '选择整季 ' : '选择 ') + (item.title || item.guid)"
+                    :data-guid="item.guid"
+                    :checked="checked(item)"
+                    :indeterminate="partial(item)"
+                    :disabled="!canSelect(item)"
+                    :aria-disabled="busy"
                     @click="toggleCheckbox($event, item)"
                   >
                 </td>
-                <td>
-                  <label v-if="playable(item)" class="title" :for="'pick-' + item.guid">{{ item.title || item.guid }}</label>
-                  <button
-                    v-else type="button" :disabled="busy" @click="openItem(item)"
-                  >{{ item.title || item.guid }}</button>
+                <td class="col-title">
+                  <div class="title-cell">
+                    <label v-if="playable(item)" class="row-title" :for="'pick-' + item.guid">
+                      {{ item.title || item.guid }}
+                    </label>
+                    <button
+                      v-else
+                      type="button"
+                      class="dir-link"
+                      :disabled="busy"
+                      @click="openItem(item)"
+                    >
+                      <span>{{ item.title || item.guid }}</span>
+                      <span class="dir-arrow" aria-hidden="true">›</span>
+                    </button>
+                    <div class="mobile-sub">
+                      <span class="tag">{{ itemTag(item) }}</span>
+                      <span v-if="item.watched" class="tag">已看</span>
+                    </div>
+                  </div>
                 </td>
-                <td>{{ itemType(item) }}</td><td>{{ itemStatus(item) }}</td>
+                <td class="col-type">
+                  <span class="tag">{{ itemTag(item) }}</span>
+                  <span v-if="item.watched" class="tag tag-gap">已看</span>
+                </td>
+                <td class="col-end">
+                  <template v-if="itemJob(item)">
+                    <span
+                      class="tag"
+                      :class="itemJob(item)?.state === 'complete' ? 'green' : itemJob(item)?.state === 'downloading' ? 'blue' : itemJob(item)?.state === 'failed' ? 'red' : ''"
+                    >{{ jobStates[itemJob(item)!.state] }}</span>
+                    <button
+                      v-if="canQueue(item.guid)"
+                      type="button"
+                      class="btn sm action-gap"
+                      :disabled="busy"
+                      @click="quickCache(item)"
+                    >{{ quickBusy === item.guid ? '入队中…' : '重试缓存' }}</button>
+                  </template>
+                  <button
+                    v-else-if="playable(item) || item.kind === 'Season'"
+                    type="button"
+                    class="btn sm"
+                    :disabled="busy"
+                    @click="quickCache(item)"
+                  >{{ quickBusy === item.guid ? '入队中…' : item.kind === 'Season' ? '缓存整季' : '缓存' }}</button>
+                  <button
+                    v-else
+                    type="button"
+                    class="btn ghost sm"
+                    :disabled="busy"
+                    @click="openItem(item)"
+                  >打开</button>
+                </td>
               </tr>
             </tbody>
           </table>
         </div>
-        <div
-          v-if="selectableRows.length || selected.size || selecting || selectionStatus || location.page > 1 || hasMore"
-          class="toolbar catalog-footer"
+
+        <footer
+          v-if="selected.size || selecting || location.page > 1 || hasMore"
+          class="card-foot catalog-foot"
+          :class="{ 'batch-active': selected.size > 0 }"
         >
-          <button v-if="location.page > 1" type="button" :disabled="busy" @click="load({ ...location, page: location.page - 1 })">上一页</button>
-          <small v-if="location.page > 1 || hasMore">第 {{ location.page }} 页</small>
-          <button v-if="hasMore" type="button" :disabled="busy" @click="load({ ...location, page: location.page + 1 })">下一页</button>
-          <p v-if="selecting || selectionStatus" id="catalog-status" class="hint" role="status">{{ selecting ? '正在读取分集…' : selectionStatus }}</p>
-          <button v-if="selected.size" type="button" :disabled="busy" @click="clearSelection">清空已选</button>
-          <button
-            v-if="selectableRows.length || selected.size" id="download-selection" type="button" class="primary"
-            :disabled="!selected.size || busy" @click="enqueue"
-          >{{ submitting ? '正在入队…' : selected.size ? `加入队列（${selected.size}）` : '加入队列' }}</button>
-        </div>
+          <div class="pager">
+            <button v-if="location.page > 1" type="button" class="btn sm" :disabled="busy" @click="load({ ...location, page: location.page - 1 })">上一页</button>
+            <span v-if="location.page > 1 || hasMore" class="muted num">第 {{ location.page }} 页</span>
+            <button v-if="hasMore" type="button" class="btn sm" :disabled="busy" @click="load({ ...location, page: location.page + 1 })">下一页</button>
+          </div>
+
+          <div class="batch-controls">
+            <span v-if="selecting" class="muted">正在读取分集…</span>
+            <span v-else-if="selected.size" class="batch-label">已选 {{ selected.size }} 项</span>
+            <button v-if="selected.size" type="button" class="btn ghost sm" :disabled="busy" @click="clearSelection">清空</button>
+            <button
+              v-if="selected.size"
+              id="download-selection"
+              type="button"
+              class="btn primary sm"
+              :disabled="busy"
+              @click="enqueueSelected"
+            >{{ submitting ? '正在入队…' : `加入队列（${selected.size}）` }}</button>
+          </div>
+        </footer>
       </div>
-      <aside class="panel">
-        <h2>下载队列</h2>
-        <p v-if="!queueRows.length" class="hint">队列为空。</p>
-        <ul v-else id="queue-preview" class="queue-preview">
-          <li v-for="job in queueRows" :key="job.id"><span class="title">{{ job.title }}</span><small>{{ job.state }}</small></li>
-          <li v-if="queue.length > queueRows.length" class="hint">另有 {{ queue.length - queueRows.length }} 项</li>
-        </ul>
-      </aside>
-    </div>
+    </template>
   </section>
 </template>

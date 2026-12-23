@@ -325,11 +325,17 @@ async fn native_file_matches_follow_account_and_version() {
     let path = "/v/api/v1/media/range/movie";
     let read = |token| h.get(path, token, Some("bytes=0-31"));
     assert_eq!(read("old-session").await.header("x-fn-media-cache"), "HIT");
-    // Another account may access the upstream file but cannot borrow this cache.
+    // Another authorized account shares the complete file without taking over its session.
     assert_eq!(
         read("other-account").await.header("x-fn-media-cache"),
-        "MISS"
+        "HIT"
     );
+    assert_eq!(h.api("/downloads", None).await.as_array().unwrap().len(), 1);
+    origin.change(|s| {
+        s.revoked_tokens.insert("other-account".into());
+    });
+    assert_eq!(read("other-account").await.status, 401);
+    assert_eq!(read("old-session").await.header("x-fn-media-cache"), "HIT");
     origin.change(|s| s.version += 1);
     let late = h
         .get(
@@ -437,4 +443,100 @@ async fn previous_alias_becomes_the_only_binding_and_keeps_retention() {
     assert_eq!(h.managed("one").await["keep"], true);
     assert_eq!(file.metadata().unwrap().modified().unwrap(), modified);
     assert_eq!(h.api("/downloads", None).await.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn switching_configured_origins_links_verified_files_and_respects_deletion() {
+    let primary = Origin::new(Mode::Catalog);
+    let alternate = Origin::new(Mode::Catalog);
+    let mut old = Harness::new(std::slice::from_ref(&primary.url)).await;
+    old.login(TOKEN).await;
+    let original = old.queue(&["one"]).await.remove(0);
+    let reindexed = old.native("old-two", TOKEN, false).await;
+    for id in [&original, &reindexed] {
+        old.wait_job(id, "complete").await;
+    }
+    old.stop(false).await;
+    let mut h = Harness::new(&[alternate.url.clone(), primary.url.clone()]).await;
+    let profiles = json!({(primary.url.clone()):old.root().join("data"),(alternate.url.clone()):h.root().join("data")});
+    std::fs::write(h.root().join("data-profiles.json"), profiles.to_string()).unwrap();
+    h.restart(false).await;
+    h.login(TOKEN).await;
+    until("linked download appears after sign-in", || async {
+        h.api("/automation", None).await["managed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["item"]["guid"] == "one")
+    })
+    .await;
+    let id = h.managed("one").await["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.job(&id).await["state"], "complete");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            h.cache(&id, "bin").metadata().unwrap().ino(),
+            old.cache(&original, "bin").metadata().unwrap().ino()
+        );
+    }
+    let read = h
+        .get("/v/api/v1/media/range/one", TOKEN, Some("bytes=4-14"))
+        .await;
+    assert_eq!(read.header("x-fn-media-cache"), "HIT");
+    assert_eq!(read.body, native_data(Mode::Catalog, "one", 1)[4..15]);
+    h.policy(json!({"auto_prefetch":true,"prefetch_after_seconds":0,"prefetch_count":1}))
+        .await;
+    h.progress_at("one", 10).await;
+    until(
+        "prefetch with a new media GUID reuses the other profile",
+        || async {
+            h.api("/automation", None).await["managed"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["item"]["guid"] == "two")
+        },
+    )
+    .await;
+    let second = h.managed("two").await["download_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(h.job(&second).await["state"], "complete");
+    let calls = alternate.snapshot().calls;
+    assert!(
+        calls
+            .iter()
+            .any(|r| r.path.ends_with("/two") && r.range.as_deref() == Some("bytes=0-65535"))
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|r| r.path.ends_with("/two") && r.range.as_deref() == Some("bytes=0-"))
+    );
+    h.command(&id, "delete").await;
+    h.wait_job_absent(&id).await;
+    h.restart(false).await;
+    h.login(TOKEN).await;
+    assert_eq!(
+        h.get("/v/api/v1/media/range/one", TOKEN, Some("bytes=0-5"))
+            .await
+            .header("x-fn-media-cache"),
+        "MISS"
+    );
+    assert!(old.cache(&original, "bin").exists());
+    let restored = h.queue(&["one"]).await.remove(0);
+    assert_eq!(h.job(&restored).await["state"], "complete");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            h.cache(&restored, "bin").metadata().unwrap().ino(),
+            old.cache(&original, "bin").metadata().unwrap().ino()
+        );
+    }
 }

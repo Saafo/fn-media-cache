@@ -12,6 +12,8 @@ use std::{
 };
 #[cfg(target_os = "macos")]
 use tauri::menu::CheckMenuItem;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     Manager, State,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -43,9 +45,33 @@ async fn admin_request(
 fn open_logs(state: State<'_, Arc<Controller>>) -> Result<(), String> {
     state.open_logs().map_err(|e| e.to_string())
 }
+#[tauri::command]
+fn open_cache_dir(state: State<'_, Arc<Controller>>) -> Result<(), String> {
+    state.open_cache_dir().map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn pick_cache_dir(state: State<'_, Arc<Controller>>) -> Result<Option<String>, String> {
+    let controller = state.inner().clone();
+    tokio::task::spawn_blocking(move || controller.pick_cache_dir())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn change_cache_dir(
+    cache_dir: Option<String>,
+    migrate: bool,
+    state: State<'_, Arc<Controller>>,
+) -> Result<Status, String> {
+    state
+        .change_cache_dir(cache_dir, migrate)
+        .await
+        .map_err(|e| e.to_string())
+}
 
 fn show(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
@@ -102,11 +128,17 @@ fn main() {
         )
     };
     let application = builder
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show(app);
+        }))
         .invoke_handler(tauri::generate_handler![
             service_status,
             save_server,
             admin_request,
-            open_logs
+            open_logs,
+            open_cache_dir,
+            pick_cache_dir,
+            change_cache_dir
         ])
         .setup(|app| {
             let custom = if cfg!(debug_assertions) {
@@ -118,26 +150,65 @@ fn main() {
             };
             let development = custom.is_some();
             let root = custom.unwrap_or_else(|| {
-                let support = PathBuf::from(std::env::var_os("HOME").expect("user directory"))
-                    .join("Library/Application Support");
-                let current = support.join("FN Media Cache");
-                let legacy = support.join("FN Media");
-                if !current.exists() && legacy.join("fn-media.toml").is_file() {
-                    legacy
-                } else {
-                    current
+                #[cfg(target_os = "macos")]
+                {
+                    let support = PathBuf::from(std::env::var_os("HOME").expect("user directory"))
+                        .join("Library/Application Support");
+                    let current = support.join("FN Media Cache");
+                    let legacy = support.join("FN Media");
+                    if !current.exists() && legacy.join("fn-media.toml").is_file() {
+                        legacy
+                    } else {
+                        current
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    app.path()
+                        .app_local_data_dir()
+                        .unwrap_or_else(|_| PathBuf::from("."))
                 }
             });
             let daemon = if cfg!(dev) {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../bin/fn-media-cache-macos-arm64")
+                #[cfg(target_os = "windows")]
+                {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../target/release/fn-media-cache.exe")
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../bin/fn-media-cache-macos-arm64")
+                }
             } else {
-                app.path().resolve(
-                    "daemon/fn-media-cache",
-                    tauri::path::BaseDirectory::Resource,
-                )?
+                #[cfg(target_os = "windows")]
+                let resource = "daemon/fn-media-cache.exe";
+                #[cfg(not(target_os = "windows"))]
+                let resource = "daemon/fn-media-cache";
+                app.path()
+                    .resolve(resource, tauri::path::BaseDirectory::Resource)?
             };
-            let controller = Arc::new(Controller::new(root, daemon, development)?);
+            let default_cache_root = if development {
+                root.join("cache")
+            } else {
+                #[cfg(target_os = "macos")]
+                {
+                    PathBuf::from(std::env::var_os("HOME").expect("user directory"))
+                        .join("Library/Caches/FN Media Cache")
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    app.path()
+                        .app_cache_dir()
+                        .unwrap_or_else(|_| root.join("cache"))
+                }
+            };
+            let controller = Arc::new(Controller::new(
+                root,
+                default_cache_root,
+                daemon,
+                development,
+            )?);
             app.manage(Arc::clone(&controller));
             #[cfg(target_os = "macos")]
             let sleep_item = CheckMenuItem::with_id(
@@ -185,10 +256,26 @@ fn main() {
                 .icon(tauri::include_image!("icons/menu-bar-template@2x.png"))
                 .icon_as_template(true);
             #[cfg(not(target_os = "macos"))]
-            let tray = if let Some(icon) = app.default_window_icon() {
-                tray.icon(icon.clone())
-            } else {
-                tray
+            let tray = {
+                let tray = tray
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| match event {
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                        | TrayIconEvent::DoubleClick {
+                            button: MouseButton::Left,
+                            ..
+                        } => show(tray.app_handle()),
+                        _ => {}
+                    });
+                if let Some(icon) = app.default_window_icon() {
+                    tray.icon(icon.clone())
+                } else {
+                    tray
+                }
             };
             tray.build(app)?;
             tauri::async_runtime::spawn(async move {

@@ -74,11 +74,61 @@ pub struct PlaybackTotals {
     upstream_bytes: u64,
 }
 
+const RECENT_WINDOW_HOURS: usize = 24;
+
+#[derive(Clone, Copy, Default)]
+struct HourBucket {
+    hour: u64,
+    local_bytes: u64,
+    upstream_bytes: u64,
+}
+
+#[derive(Default)]
+struct RecentTotals {
+    buckets: [HourBucket; RECENT_WINDOW_HOURS],
+}
+
+impl RecentTotals {
+    fn record(&mut self, timestamp_ms: u64, local: u64, upstream: u64) {
+        let hour = timestamp_ms / 3_600_000;
+        let slot = &mut self.buckets[(hour as usize) % RECENT_WINDOW_HOURS];
+        if slot.hour != hour {
+            *slot = HourBucket {
+                hour,
+                local_bytes: 0,
+                upstream_bytes: 0,
+            };
+        }
+        slot.local_bytes = slot.local_bytes.saturating_add(local);
+        slot.upstream_bytes = slot.upstream_bytes.saturating_add(upstream);
+    }
+
+    fn totals(&self, now_ms: u64) -> PlaybackTotals {
+        let current_hour = now_ms / 3_600_000;
+        let mut totals = PlaybackTotals::default();
+        for bucket in &self.buckets {
+            if bucket.hour > 0
+                && current_hour >= bucket.hour
+                && current_hour - bucket.hour < RECENT_WINDOW_HOURS as u64
+            {
+                totals.local_bytes = totals.local_bytes.saturating_add(bucket.local_bytes);
+                totals.upstream_bytes = totals.upstream_bytes.saturating_add(bucket.upstream_bytes);
+            }
+        }
+        totals
+    }
+
+    fn clear(&mut self) {
+        self.buckets = [HourBucket::default(); RECENT_WINDOW_HOURS];
+    }
+}
+
 #[derive(Default)]
 struct State {
     generation: u64,
     playback: VecDeque<Playback>,
     playback_totals: PlaybackTotals,
+    recent_totals: RecentTotals,
     downloads: HashMap<String, DownloadRates>,
 }
 
@@ -210,6 +260,7 @@ impl Transfers {
         let mut state = self.state.lock().unwrap();
         state.playback.clear();
         state.playback_totals = PlaybackTotals::default();
+        state.recent_totals.clear();
         state.generation = state.generation.wrapping_add(1);
     }
     pub fn start(
@@ -272,6 +323,10 @@ impl Transfers {
                 .collect(),
         )
     }
+    pub fn playback_recent_24h(&self) -> PlaybackTotals {
+        let state = self.state.lock().unwrap();
+        state.recent_totals.totals(now_ms())
+    }
     pub fn download_bytes(&self, id: &str, bytes: u64, source: DownloadSource) {
         let mut state = self.state.lock().unwrap();
         let rates = state.downloads.entry(id.into()).or_default();
@@ -318,9 +373,10 @@ impl Reading {
             return;
         }
         if let Some(entry) = state.touch_playback(&self.id) {
+            let now = now_ms();
             entry.local_bytes += local;
             entry.upstream_bytes += upstream;
-            entry.last_seen_ms = now_ms();
+            entry.last_seen_ms = now;
             if let Some(range) = &mut self.range {
                 let local_end = range.offset.saturating_add(local).min(range.end_exclusive);
                 let end = local_end.saturating_add(upstream).min(range.end_exclusive);
@@ -334,6 +390,7 @@ impl Reading {
             }
             state.playback_totals.local_bytes += local;
             state.playback_totals.upstream_bytes += upstream;
+            state.recent_totals.record(now, local, upstream);
             state.trim_playback();
         }
     }
@@ -390,5 +447,19 @@ mod tests {
         assert_eq!(recent(), ["0", "1", "2", "3", "4"]);
         assert_eq!(transfers.state.lock().unwrap().playback.len(), 5);
         assert_eq!((totals.local_bytes, totals.upstream_bytes), (24, 33));
+    }
+
+    #[test]
+    fn recent_24h_totals_expire_old_hours() {
+        let mut recent = RecentTotals::default();
+        let hour = 3_600_000u64;
+        recent.record(100 * hour, 500, 100);
+        recent.record(123 * hour, 200, 50);
+        let within = recent.totals(123 * hour);
+        assert_eq!((within.local_bytes, within.upstream_bytes), (700, 150));
+
+        // 24 hours after hour 100 -> hour 100 expires, hour 123 remains.
+        let rolled = recent.totals(124 * hour);
+        assert_eq!((rolled.local_bytes, rolled.upstream_bytes), (200, 50));
     }
 }
