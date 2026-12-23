@@ -164,15 +164,27 @@ onUnmounted(closeNow)
         @keydown="onKeydown"
       >
         <div class="qr-sheet">
-          <div class="qr-frame qr-frame-lg">
-            <svg class="qr-svg qr-svg-lg" :viewBox="viewBox" shape-rendering="crispEdges" aria-hidden="true">
-              <path :d="pathData" fill="#111318" />
-            </svg>
+          <div class="qr-section-scan">
+            <div class="qr-frame qr-frame-lg">
+              <svg class="qr-svg qr-svg-lg" :viewBox="viewBox" shape-rendering="crispEdges" aria-hidden="true">
+                <path :d="pathData" fill="#111318" />
+              </svg>
+            </div>
+            <div class="qr-scan-text">
+              <strong>{{ ticket ? '扫码免密登录' : '扫码打开管理页' }}</strong>
+              <span v-if="ticket" class="muted">2 分钟内单次有效</span>
+            </div>
           </div>
-          <div class="qr-meta">
-            <code class="qr-url">{{ displayUrl }}</code>
-            <span v-if="ticket" class="tag blue">单次免密（2 分钟）</span>
-            <span v-else-if="passcode" class="tag blue mono">密码 {{ passcode }}</span>
+          <div class="qr-manual">
+            <span class="qr-manual-head">浏览器手动打开</span>
+            <div class="qr-manual-row">
+              <span class="muted">地址</span>
+              <code class="qr-url">{{ displayUrl }}</code>
+            </div>
+            <div v-if="passcode" class="qr-manual-row">
+              <span class="muted">密码</span>
+              <code class="qr-pin">{{ passcode }}</code>
+            </div>
           </div>
           <button type="button" class="btn full" @click="closeNow">关闭</button>
         </div>
@@ -186,15 +198,27 @@ onUnmounted(closeNow)
         @mouseenter="scheduleOpen"
         @mouseleave="scheduleClose"
       >
-        <div class="qr-frame">
-          <svg class="qr-svg" :viewBox="viewBox" shape-rendering="crispEdges" aria-hidden="true">
-            <path :d="pathData" fill="#111318" />
-          </svg>
+        <div class="qr-section-scan">
+          <div class="qr-frame">
+            <svg class="qr-svg" :viewBox="viewBox" shape-rendering="crispEdges" aria-hidden="true">
+              <path :d="pathData" fill="#111318" />
+            </svg>
+          </div>
+          <div class="qr-scan-text">
+            <strong>{{ ticket ? '扫码免密登录' : '扫码打开管理页' }}</strong>
+            <span v-if="ticket" class="muted">2 分钟内单次有效</span>
+          </div>
         </div>
-        <div class="qr-meta">
-          <code class="qr-url">{{ displayUrl }}</code>
-          <span v-if="ticket" class="tag blue">单次免密（2 分钟）</span>
-          <span v-else-if="passcode" class="tag blue mono">密码 {{ passcode }}</span>
+        <div class="qr-manual">
+          <span class="qr-manual-head">浏览器手动打开</span>
+          <div class="qr-manual-row">
+            <span class="muted">地址</span>
+            <code class="qr-url">{{ displayUrl }}</code>
+          </div>
+          <div v-if="passcode" class="qr-manual-row">
+            <span class="muted">密码</span>
+            <code class="qr-pin">{{ passcode }}</code>
+          </div>
         </div>
       </div>
     </Transition>

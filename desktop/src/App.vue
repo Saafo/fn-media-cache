@@ -379,15 +379,12 @@ onUnmounted(() => {
             >
               <span class="addr-top">
                 <span class="addr-label">手机管理页</span>
-                <span class="addr-top-end">
-                  <span v-if="desktop.settings.admin_passcode" class="pin-badge">密码 {{ desktop.settings.admin_passcode }}</span>
-                  <svg class="addr-qr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
-                    <rect x="3" y="3" width="7" height="7" rx="1.2" />
-                    <rect x="14" y="3" width="7" height="7" rx="1.2" />
-                    <rect x="3" y="14" width="7" height="7" rx="1.2" />
-                    <path d="M14 14h3v3h-3zM20 14v3M14 20h7" />
-                  </svg>
-                </span>
+                <svg class="addr-qr-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true">
+                  <rect x="3" y="3" width="7" height="7" rx="1.2" />
+                  <rect x="14" y="3" width="7" height="7" rx="1.2" />
+                  <rect x="3" y="14" width="7" height="7" rx="1.2" />
+                  <path d="M14 14h3v3h-3zM20 14v3M14 20h7" />
+                </svg>
               </span>
               <code>{{ stripScheme(desktop.admin_address) }}</code>
             </button>

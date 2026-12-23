@@ -151,10 +151,14 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: fn-media-cache-windows-x64
-          path: |
-            dist/*.exe
-            dist/*.zip
+          name: fn-media-cache-windows-x64-setup
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fn-media-cache-windows-x64-portable
+          path: dist/*.zip
           if-no-files-found: error
 
   release:
