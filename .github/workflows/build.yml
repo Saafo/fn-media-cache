@@ -63,6 +63,11 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
         run: |
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH; do
+            if [ -z "${!var:-}" ]; then
+              unset "$var"
+            fi
+          done
           cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           npm --prefix desktop run tauri -- build --bundles app
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
