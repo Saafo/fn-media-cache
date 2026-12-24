@@ -98,8 +98,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: fn-media-cache-macos-arm64
           path: dist/*.zip
+          archive: false
           if-no-files-found: error
 
   package-windows:
@@ -164,12 +164,12 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: fn-media-cache-windows-x64-setup
           path: dist/*.exe
+          archive: false
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v7
         with:
-          name: fn-media-cache-windows-x64-portable
           path: dist/*.zip
+          archive: false
           if-no-files-found: error
