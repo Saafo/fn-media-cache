@@ -50,6 +50,23 @@ jobs:
           cp target/release/fn-media-cache bin/fn-media-cache-macos-arm64
           chmod +x bin/fn-media-cache-macos-arm64
 
+      - name: Compile layered macOS AppIcon
+        run: |
+          mkdir -p target/macos-icon
+          xcrun actool desktop/src-tauri/icons/AppIcon.icon \
+            --compile target/macos-icon \
+            --output-format human-readable-text \
+            --notices --warnings --errors \
+            --output-partial-info-plist target/macos-icon/info.plist \
+            --app-icon AppIcon \
+            --include-all-app-icons \
+            --enable-on-demand-resources NO \
+            --development-region en \
+            --target-device mac \
+            --minimum-deployment-target 11.0 \
+            --platform macosx
+          ls -lh target/macos-icon/Assets.car
+
       - name: Lint & bundle macOS app
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -65,7 +82,7 @@ jobs:
             fi
           done
           cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-          npm --prefix desktop run tauri -- build --bundles app
+          npm --prefix desktop run tauri -- build --bundles app --config '{"bundle":{"resources":{"../../target/macos-icon/Assets.car":"Assets.car"}}}'
           if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
             codesign --force --deep --sign - "desktop/src-tauri/target/release/bundle/macos/FN Media Cache.app"
           fi
