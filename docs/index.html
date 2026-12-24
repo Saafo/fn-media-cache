@@ -1,0 +1,1744 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>FN Media Cache 使用说明</title>
+  <meta name="description" content="FN Media Cache 家庭局域网配置指南 / Home LAN Setup Guide: Router static IP, Windows & macOS install, QR mobile admin, phone & TV player setup.">
+  <meta property="og:title" content="FN Media Cache 使用说明 / Setup Guide">
+  <meta property="og:description" content="一步步完成家里电脑缓存服务与手机、电视端飞牛影视配置。">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%23eef2ff'/%3E%3Cpath d='M12 4.5a7.5 7.5 0 1 0 7.2 9.6' stroke='%232563eb' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpath d='M15.4 5.3a7.5 7.5 0 0 1 3.7 4.4' stroke='%23f59e0b' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpolygon points='10.2,8.8 15.8,12 10.2,15.2' fill='%232563eb'/%3E%3C/svg%3E">
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #f5f6f8;
+      --bar: rgba(245, 246, 248, 0.86);
+      --card: #ffffff;
+      --subtle: #f2f4f8;
+      --text: #16181f;
+      --muted: #5a6273;
+      --line: rgba(20, 26, 40, 0.08);
+      --line-strong: rgba(20, 26, 40, 0.16);
+      --blue: #2563eb;
+      --blue-soft: rgba(37, 99, 235, 0.09);
+      --green: #15803d;
+      --green-soft: rgba(21, 128, 61, 0.10);
+      --amber: #b45309;
+      --amber-soft: rgba(217, 119, 6, 0.11);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.10);
+      --brand-bg: #eef2ff;
+      --brand-amber: #f59e0b;
+      --shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+      --shadow-pop: 0 8px 20px rgba(15, 23, 42, 0.10);
+      --radius: 16px;
+      --radius-sm: 10px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #13161c;
+        --bar: rgba(19, 22, 28, 0.86);
+        --card: #1c2029;
+        --subtle: #242934;
+        --text: #eff2f8;
+        --muted: #9da6b8;
+        --line: rgba(255, 255, 255, 0.08);
+        --line-strong: rgba(255, 255, 255, 0.16);
+        --blue: #6aa2ff;
+        --blue-soft: rgba(106, 162, 255, 0.15);
+        --green: #34d399;
+        --green-soft: rgba(52, 211, 153, 0.14);
+        --amber: #fbbf24;
+        --amber-soft: rgba(251, 191, 36, 0.14);
+        --red: #f87171;
+        --red-soft: rgba(248, 113, 113, 0.15);
+        --brand-bg: #232d45;
+        --brand-amber: #fbbf24;
+        --shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+        --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.45);
+      }
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      font-size: 15.5px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Pure-CSS State Engine: hide-only rules so OS x Lang never collide */
+    .ctrl-radio,
+    .stage-radio {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 1px;
+      height: 1px;
+      margin: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    #os-win:checked ~ * .only-mac { display: none !important; }
+    #os-mac:checked ~ * .only-win { display: none !important; }
+    #lang-zh:checked ~ * .l-en { display: none !important; }
+    #lang-en:checked ~ * .l-zh { display: none !important; }
+
+    /* Sticky Top Bar */
+    .top-bar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: var(--bar);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+    }
+
+    .top-inner {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 9px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 26px;
+      height: 26px;
+      flex: none;
+    }
+
+    .brand h1 {
+      margin: 0;
+      font-size: 15.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .top-controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    .pick-btn {
+      cursor: pointer;
+      height: 32px;
+      padding: 0 9px;
+      border-radius: 9px;
+      background: var(--subtle);
+      border: 1px solid var(--line);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    .pick-btn:hover {
+      background: var(--card);
+      border-color: var(--line-strong);
+    }
+
+    .pick-btn:active {
+      transform: scale(0.97);
+    }
+
+    .btn-ic {
+      width: 13px;
+      height: 13px;
+      color: var(--muted);
+      flex: none;
+    }
+
+    .btn-chev {
+      width: 10px;
+      height: 10px;
+      color: var(--muted);
+      opacity: 0.65;
+      flex: none;
+    }
+
+    /* Main Column */
+    .wrap {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 14px 16px calc(48px + env(safe-area-inset-bottom));
+    }
+
+    /* Compact Horizontal Jump Strip */
+    .toc {
+      display: flex;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 2px 16px 14px;
+      margin: 0 -16px 6px;
+      scrollbar-width: none;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .toc::-webkit-scrollbar { display: none; }
+
+    .toc a {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 99px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      color: var(--text);
+      text-decoration: none;
+      font-size: 13.5px;
+      font-weight: 500;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .toc a:active { background: var(--subtle); }
+
+    .toc-n {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--blue);
+    }
+
+    .toc-n.green { color: var(--green); }
+
+    /* Section Cards */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px 18px;
+      margin-bottom: 16px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 62px;
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+    }
+
+    .step-num {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 26px;
+      height: 26px;
+      padding: 0 7px;
+      border-radius: 8px;
+      background: var(--blue);
+      color: #ffffff;
+      font-size: 13.5px;
+      font-weight: 700;
+      flex: none;
+    }
+
+    .step-num.green { background: var(--green); }
+
+    .sec-head h2 {
+      margin: 0;
+      font-size: 17.5px;
+      font-weight: 700;
+      line-height: 1.3;
+      letter-spacing: -0.015em;
+    }
+
+    /* Ordered Steps */
+    ol.steps {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      counter-reset: item;
+      display: flex;
+      flex-direction: column;
+      gap: 13px;
+    }
+
+    ol.steps > li {
+      position: relative;
+      padding-left: 29px;
+    }
+
+    ol.steps > li::before {
+      counter-increment: item;
+      content: counter(item);
+      position: absolute;
+      left: 0;
+      top: 3px;
+      width: 20px;
+      height: 20px;
+      border-radius: 50%;
+      background: var(--subtle);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 700;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Inline Tokens */
+    code {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 0.9em;
+      padding: 2px 6px;
+      border-radius: 6px;
+      background: var(--subtle);
+      word-break: break-all;
+    }
+
+    .ui {
+      display: inline-block;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--subtle);
+      font-weight: 600;
+      font-size: 0.92em;
+    }
+
+    .port-blue {
+      background: var(--blue-soft);
+      color: var(--blue);
+      font-weight: 700;
+    }
+
+    /* Breadcrumb Path */
+    .path {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 5px;
+      margin: 7px 0 8px;
+    }
+
+    .path-sep {
+      color: var(--muted);
+      font-size: 13px;
+      user-select: none;
+    }
+
+    /* Grouped Hairline List */
+    .group {
+      border-radius: 12px;
+      background: var(--subtle);
+      overflow: hidden;
+    }
+
+    .group-row {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .group-row:last-child { border-bottom: none; }
+
+    .group-row.inline {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .row-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .row-k {
+      font-size: 14.5px;
+      font-weight: 650;
+      color: var(--text);
+    }
+
+    .row-k.muted {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--muted);
+      flex: none;
+    }
+
+    .row-desc {
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .row-v {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 14px;
+      font-weight: 650;
+      color: var(--text);
+      text-align: right;
+      word-break: break-all;
+    }
+
+    .row-v.blue { color: var(--blue); }
+    .row-v.plain { font-family: inherit; font-weight: 500; }
+
+    .pill {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 99px;
+      background: var(--blue-soft);
+      color: var(--blue);
+      flex: none;
+    }
+
+    .pill.green {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    /* Port Strip */
+    .port-strip {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .port-box {
+      padding: 11px 13px;
+      border-radius: 12px;
+      background: var(--subtle);
+    }
+
+    .port-num {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 18px;
+      font-weight: 700;
+      line-height: 1.25;
+      margin-bottom: 2px;
+    }
+
+    .port-num.blue { color: var(--blue); }
+    .port-num.green { color: var(--green); }
+
+    .port-label {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+
+    /* Callout Note */
+    .note {
+      margin-top: 14px;
+      padding: 10px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--amber-soft);
+      font-size: 14px;
+      line-height: 1.55;
+    }
+
+    .note strong { color: var(--amber); }
+
+    /* Scroll-Driven Unified Morphing Stage */
+    .scrolly { position: relative; }
+
+    .stage-sticky {
+      position: sticky;
+      top: 56px;
+      z-index: 8;
+      background: var(--card);
+      padding: 6px 0 10px;
+      margin: -6px 0 0;
+    }
+
+    .stage-frame {
+      border-radius: 13px;
+      background: var(--subtle);
+      border: 1px solid var(--line);
+      padding: 10px 8px 8px;
+      overflow: hidden;
+      transition: border-color 0.35s ease, background 0.35s ease;
+    }
+
+    .stage-frame svg {
+      display: block;
+      width: 100%;
+      height: auto;
+    }
+
+    .stage-tabs {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .stage-tabs label {
+      cursor: pointer;
+      min-height: 32px;
+      padding: 0 6px;
+      border-radius: 8px;
+      background: var(--subtle);
+      color: var(--muted);
+      font-size: 12.5px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: background 0.2s, color 0.2s;
+    }
+
+    .stage-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      opacity: 0.45;
+      transition: opacity 0.2s;
+    }
+
+    /* Stage Transitions Inside SVG */
+    .st-layer {
+      transition: opacity 0.42s ease, transform 0.48s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .st-direct { opacity: 1; }
+    .st-cache { opacity: 0; transform: scale(0.92); transform-origin: 180px 49px; }
+    .st-pipes-cache { opacity: 0; }
+    .st-phone { opacity: 0; transform: translateY(16px); }
+    .st-live { opacity: 0; }
+    .st-sub-1 { opacity: 1; }
+    .st-sub-23 { opacity: 0; }
+    .st-pill-1 { opacity: 1; transform: translateY(0); }
+    .st-pill-2 { opacity: 0; transform: translateY(8px); }
+
+    #st-1:checked ~ .stage-sticky .stage-tabs label[for="st-1"] {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+    #st-1:checked ~ .stage-sticky .stage-tabs label[for="st-1"] .stage-dot { opacity: 1; }
+
+    #st-2:checked ~ .stage-sticky .stage-frame {
+      border-color: rgba(37, 99, 235, 0.28);
+      background: linear-gradient(180deg, var(--blue-soft) 0%, var(--subtle) 100%);
+    }
+    #st-2:checked ~ .stage-sticky .stage-tabs label[for="st-2"] {
+      background: var(--blue-soft);
+      color: var(--blue);
+    }
+    #st-2:checked ~ .stage-sticky .stage-tabs label[for="st-2"] .stage-dot { opacity: 1; }
+    #st-2:checked ~ .stage-sticky .st-direct { opacity: 0; }
+    #st-2:checked ~ .stage-sticky .st-cache { opacity: 1; transform: scale(1); }
+    #st-2:checked ~ .stage-sticky .st-pipes-cache { opacity: 1; }
+    #st-2:checked ~ .stage-sticky .st-sub-1 { opacity: 0; }
+    #st-2:checked ~ .stage-sticky .st-sub-23 { opacity: 1; }
+    #st-2:checked ~ .stage-sticky .st-pill-1 { opacity: 0; transform: translateY(-6px); }
+    #st-2:checked ~ .stage-sticky .st-pill-2 { opacity: 1; transform: translateY(0); }
+
+    #st-3:checked ~ .stage-sticky .stage-frame {
+      border-color: rgba(21, 128, 61, 0.26);
+    }
+    #st-3:checked ~ .stage-sticky .stage-tabs label[for="st-3"] {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+    #st-3:checked ~ .stage-sticky .stage-tabs label[for="st-3"] .stage-dot { opacity: 1; }
+    #st-3:checked ~ .stage-sticky .st-direct { opacity: 0; }
+    #st-3:checked ~ .stage-sticky .st-cache { opacity: 1; transform: scale(1); }
+    #st-3:checked ~ .stage-sticky .st-pipes-cache { opacity: 1; }
+    #st-3:checked ~ .stage-sticky .st-phone { opacity: 1; transform: translateY(0); }
+    #st-3:checked ~ .stage-sticky .st-live { opacity: 1; }
+    #st-3:checked ~ .stage-sticky .st-sub-1 { opacity: 0; }
+    #st-3:checked ~ .stage-sticky .st-sub-23 { opacity: 1; }
+    #st-3:checked ~ .stage-sticky .st-pill-1 { opacity: 0; transform: translateY(-6px); }
+    #st-3:checked ~ .stage-sticky .st-pill-2 { opacity: 0; transform: translateY(-6px); }
+
+    /* Scrolling Narrative Beats */
+    .scrolly-beats {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      padding: 10px 0 6px;
+    }
+
+    .beat {
+      display: block;
+      cursor: pointer;
+      padding: 14px 14px 14px 16px;
+      border-radius: 12px;
+      background: var(--subtle);
+      border-left: 3px solid transparent;
+      opacity: 0.45;
+      transition: opacity 0.25s ease, border-color 0.25s ease;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    .beat-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      margin-bottom: 3px;
+      color: var(--text);
+    }
+
+    .beat-desc {
+      font-size: 13.5px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    #st-1:checked ~ .scrolly-beats label[for="st-1"] { opacity: 1; border-left-color: var(--red); }
+    #st-2:checked ~ .scrolly-beats label[for="st-2"] { opacity: 1; border-left-color: var(--blue); }
+    #st-3:checked ~ .scrolly-beats label[for="st-3"] { opacity: 1; border-left-color: var(--green); }
+
+    .has-js .scrolly-beats {
+      gap: 28px;
+      padding: 14px 0 36px;
+    }
+
+    .has-js .beat { min-height: 92px; }
+
+    /* SVG Motion Keyframes */
+    .anim-stutter { stroke-dasharray: 5 15; animation: stutterFlow 3.4s ease-in-out infinite; }
+    .anim-spin { transform-origin: 342px 31px; animation: spinSlow 2s linear infinite; }
+    .anim-trickle { stroke-dasharray: 4 10; animation: trickleIn 1.9s linear infinite; }
+    .anim-fast-flow { stroke-dasharray: 10 8; animation: fastFlow 0.7s linear infinite; }
+    .anim-wave-1 { animation: waveSlide 4.2s linear infinite; }
+    .anim-wave-2 { animation: waveSlideRev 6s linear infinite; }
+    .anim-cmd-up { stroke-dasharray: 4 8; animation: cmdUp 1s linear infinite; }
+    .anim-live { animation: livePulse 2s ease-in-out infinite; }
+
+    @keyframes stutterFlow {
+      0% { stroke-dashoffset: 40; opacity: 0.9; }
+      38% { stroke-dashoffset: 24; opacity: 0.9; }
+      56% { stroke-dashoffset: 24; opacity: 0.35; }
+      100% { stroke-dashoffset: 0; opacity: 0.9; }
+    }
+    @keyframes spinSlow { to { transform: rotate(360deg); } }
+    @keyframes trickleIn { from { stroke-dashoffset: 28; } to { stroke-dashoffset: 0; } }
+    @keyframes fastFlow { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
+    @keyframes waveSlide { from { transform: translateX(0); } to { transform: translateX(-56px); } }
+    @keyframes waveSlideRev { from { transform: translateX(-56px); } to { transform: translateX(0); } }
+    @keyframes cmdUp { from { stroke-dashoffset: 0; } to { stroke-dashoffset: 12; } }
+    @keyframes livePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
+
+    @media (prefers-reduced-motion: reduce) {
+      .st-layer, .beat, .stage-frame { transition: none !important; }
+      .anim-stutter, .anim-spin, .anim-trickle, .anim-fast-flow,
+      .anim-wave-1, .anim-wave-2, .anim-cmd-up, .anim-live {
+        animation: none !important;
+      }
+    }
+
+    /* Step 4 Desktop Sidebar + Hover QR Card */
+    .qr-demo {
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 13px;
+      border-radius: 12px;
+      background: var(--subtle);
+    }
+
+    .mock-panel {
+      background: var(--card);
+      border-radius: 10px;
+      padding: 10px;
+      border: 1px solid var(--line);
+    }
+
+    .mock-panel.pop { box-shadow: var(--shadow-pop); }
+
+    .mock-head {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 650;
+      margin-bottom: 8px;
+    }
+
+    .mock-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      display: inline-block;
+    }
+
+    .mock-item {
+      padding: 6px 8px;
+      border-radius: 7px;
+      background: var(--subtle);
+      margin-bottom: 6px;
+    }
+
+    .mock-item:last-child { margin-bottom: 0; }
+
+    .mock-item.focus {
+      background: var(--card);
+      border: 1.5px solid var(--blue);
+    }
+
+    .mock-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 2px;
+    }
+
+    .mock-addr {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      word-break: break-all;
+    }
+
+    .demo-arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      color: var(--blue);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .qr-pop-scan {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      text-align: center;
+    }
+
+    .qr-mini {
+      width: 66px;
+      height: 66px;
+      padding: 6px;
+      border-radius: 8px;
+      background: #ffffff;
+      border: 1px solid rgba(20, 26, 40, 0.10);
+    }
+
+    .qr-pop-title { font-size: 12px; font-weight: 700; line-height: 1.2; }
+    .qr-pop-sub { font-size: 10.5px; color: var(--muted); line-height: 1.2; }
+
+    .qr-pop-manual {
+      margin-top: 8px;
+      padding-top: 7px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .qr-pop-head { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+
+    .qr-pop-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+    }
+
+    .qr-pop-row span { color: var(--muted); flex: none; }
+
+    .qr-pop-pin {
+      font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      color: var(--blue);
+    }
+
+    /* Step 7 Unified 3-Step Visual Flow */
+    .flow-list {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .flow-card {
+      padding: 13px 11px;
+      border-radius: 12px;
+      background: var(--subtle);
+      text-align: center;
+    }
+
+    .flow-idx {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      background: var(--blue-soft);
+      color: var(--blue);
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 7px;
+    }
+
+    .flow-title {
+      font-size: 14.5px;
+      font-weight: 700;
+      margin-bottom: 4px;
+      line-height: 1.3;
+    }
+
+    .flow-desc {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+
+    /* Collapsible Details */
+    details {
+      margin-top: 14px;
+      border-radius: 11px;
+      background: var(--subtle);
+      overflow: hidden;
+    }
+
+    summary {
+      list-style: none;
+      cursor: pointer;
+      min-height: 44px;
+      padding: 10px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--muted);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    summary::-webkit-details-marker { display: none; }
+
+    summary::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-right: 1.8px solid currentColor;
+      border-bottom: 1.8px solid currentColor;
+      transform: rotate(45deg);
+      transition: transform 0.15s ease;
+      margin-right: 4px;
+      flex: none;
+    }
+
+    details[open] summary::after { transform: rotate(-135deg); }
+
+    .details-body {
+      padding: 12px 14px 14px;
+      font-size: 14px;
+      border-top: 1px solid var(--line);
+    }
+
+    .brand-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-bottom: 10px;
+      font-size: 13.5px;
+    }
+
+    .brand-table th,
+    .brand-table td {
+      text-align: left;
+      padding: 6px 6px 6px 0;
+      border-bottom: 1px solid var(--line);
+      vertical-align: top;
+    }
+
+    .brand-table th {
+      width: 98px;
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .brand-table tr:last-child th,
+    .brand-table tr:last-child td { border-bottom: none; }
+
+    .sub-list {
+      margin: 0;
+      padding-left: 17px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mb-12 { margin-bottom: 12px; }
+    .mt-8 { margin-top: 8px; }
+
+    @media (max-width: 460px) {
+      .qr-demo { grid-template-columns: 1fr; }
+      .demo-arrow { flex-direction: row; justify-content: center; }
+      .demo-arrow svg { transform: rotate(90deg); }
+
+      .flow-list { grid-template-columns: 1fr; gap: 8px; }
+      .flow-card {
+        display: flex;
+        align-items: flex-start;
+        gap: 11px;
+        text-align: left;
+        padding: 12px 13px;
+      }
+      .flow-idx { margin-bottom: 0; margin-top: 1px; flex: none; }
+    }
+
+    @media (max-width: 350px) {
+      .port-strip { grid-template-columns: 1fr; }
+    }
+  </style>
+  <script>document.documentElement.classList.add('has-js');</script>
+</head>
+<body>
+  <input class="ctrl-radio" type="radio" name="os" id="os-win" checked>
+  <input class="ctrl-radio" type="radio" name="os" id="os-mac">
+  <input class="ctrl-radio" type="radio" name="lang" id="lang-zh" checked>
+  <input class="ctrl-radio" type="radio" name="lang" id="lang-en">
+
+  <header class="top-bar">
+    <div class="top-inner">
+      <div class="brand">
+        <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect width="24" height="24" rx="6" fill="var(--brand-bg)" />
+          <path d="M12 4.5a7.5 7.5 0 1 0 7.2 9.6" stroke="var(--blue)" stroke-width="2.2" stroke-linecap="round" />
+          <path d="M15.4 5.3a7.5 7.5 0 0 1 3.7 4.4" stroke="var(--brand-amber)" stroke-width="2.2" stroke-linecap="round" />
+          <polygon points="10.2,8.8 15.8,12 10.2,15.2" fill="var(--blue)" />
+        </svg>
+        <h1>FN Media Cache</h1>
+      </div>
+
+      <div class="top-controls">
+        <label for="os-mac" class="pick-btn only-win" title="Switch to macOS">
+          <svg class="btn-ic" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.8" height="5.8" rx="1" />
+            <rect x="8.7" y="1.5" width="5.8" height="5.8" rx="1" />
+            <rect x="1.5" y="8.7" width="5.8" height="5.8" rx="1" />
+            <rect x="8.7" y="8.7" width="5.8" height="5.8" rx="1" />
+          </svg>
+          <span>Windows</span>
+          <svg class="btn-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5" />
+          </svg>
+        </label>
+        <label for="os-win" class="pick-btn only-mac" title="Switch to Windows">
+          <svg class="btn-ic" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path d="M11.18 8.32c-.02-1.76 1.44-2.61 1.5-2.65-.82-1.2-2.1-1.36-2.55-1.38-1.08-.11-2.12.64-2.67.64-.56 0-1.4-.63-2.31-.61-1.19.02-2.29.69-2.9 1.76-1.24 2.15-.32 5.33.89 7.07.59.86 1.29 1.82 2.22 1.78.89-.04 1.23-.58 2.31-.58 1.07 0 1.38.58 2.32.56.96-.02 1.57-.87 2.15-1.73.68-.99.96-1.95.98-2-.02-.01-1.88-.72-1.9-2.86h-.04ZM9.44 3.16c.49-.6.82-1.43.73-2.26-.71.03-1.57.47-2.08 1.07-.45.52-.85 1.37-.74 2.18.79.06 1.6-.4 2.09-.99Z" />
+          </svg>
+          <span>macOS</span>
+          <svg class="btn-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5" />
+          </svg>
+        </label>
+
+        <label for="lang-en" class="pick-btn l-zh" title="Switch to English">
+          <svg class="btn-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" />
+            <ellipse cx="8" cy="8" rx="2.7" ry="6" />
+            <path d="M2.2 8h11.6" />
+          </svg>
+          <span>中</span>
+          <svg class="btn-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5" />
+          </svg>
+        </label>
+        <label for="lang-zh" class="pick-btn l-en" title="切换到中文">
+          <svg class="btn-ic" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" />
+            <ellipse cx="8" cy="8" rx="2.7" ry="6" />
+            <path d="M2.2 8h11.6" />
+          </svg>
+          <span>EN</span>
+          <svg class="btn-chev" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3.5 4.5 6 2l2.5 2.5M3.5 7.5 6 10l2.5-2.5" />
+          </svg>
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <nav class="toc" aria-label="Navigation">
+      <a href="#principle"><span class="toc-n green l-zh">原理</span><span class="toc-n green l-en">How</span><span class="l-zh">蓄水池</span><span class="l-en">Reservoir</span></a>
+      <a href="#step-1"><span class="toc-n">1</span><span class="l-zh">固定 IP</span><span class="l-en">Static IP</span></a>
+      <a href="#step-2"><span class="toc-n">2</span><span class="l-zh">装软件</span><span class="l-en">Install</span></a>
+      <a href="#step-3"><span class="toc-n">3</span><span class="l-zh">填参数</span><span class="l-en">Settings</span></a>
+      <a href="#step-4"><span class="toc-n">4</span><span class="l-zh">手机扫码</span><span class="l-en">Scan QR</span></a>
+      <a href="#step-5"><span class="toc-n">5</span><span class="l-zh">手机飞牛</span><span class="l-en">Phone App</span></a>
+      <a href="#step-6"><span class="toc-n">6</span><span class="l-zh">电视 IP</span><span class="l-en">TV IP</span></a>
+      <a href="#step-7"><span class="toc-n">7</span><span class="l-zh">扫电视码</span><span class="l-en">TV QR</span></a>
+    </nav>
+
+    <!-- 原理 / How it works -->
+    <section id="principle" class="card">
+      <div class="sec-head">
+        <span class="step-num green"><span class="l-zh">原理</span><span class="l-en">How</span></span>
+        <h2><span class="l-zh">这套工具是怎么工作的</span><span class="l-en">How the Setup Works</span></h2>
+      </div>
+
+      <div class="scrolly" id="scrolly">
+        <input class="stage-radio" type="radio" name="stage" id="st-1" checked>
+        <input class="stage-radio" type="radio" name="stage" id="st-2">
+        <input class="stage-radio" type="radio" name="stage" id="st-3">
+
+        <div class="stage-sticky" id="stage-sticky">
+          <div class="stage-frame">
+            <svg viewBox="0 0 360 164" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Three-stage diagram showing direct slow streaming, home PC reservoir caching, and phone remote control">
+              <defs>
+                <clipPath id="tank-clip">
+                  <rect x="124" y="10" width="112" height="78" rx="12" />
+                </clipPath>
+              </defs>
+
+              <!-- Left: Remote Server -->
+              <rect x="6" y="20" width="84" height="58" rx="10" fill="var(--card)" stroke="var(--line-strong)" stroke-width="1.2" />
+              <text x="48" y="44" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="700" class="l-zh">远端服务器</text>
+              <text x="48" y="61" text-anchor="middle" fill="var(--muted)" font-size="10.5" class="l-zh">片源在外网</text>
+              <text x="48" y="44" text-anchor="middle" fill="var(--text)" font-size="11" font-weight="700" class="l-en">Remote Server</text>
+              <text x="48" y="61" text-anchor="middle" fill="var(--muted)" font-size="10" class="l-en">Cloud library</text>
+
+              <!-- Stage 1 Layer: Slow Direct Pipe + Spinner -->
+              <g class="st-layer st-direct">
+                <line x1="90" y1="49" x2="262" y2="49" stroke="var(--red-soft)" stroke-width="7" stroke-linecap="round" />
+                <line x1="90" y1="49" x2="262" y2="49" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round" class="anim-stutter" />
+                <polygon points="260,44 268,49 260,54" fill="var(--red)" />
+                <text x="180" y="35" text-anchor="middle" fill="var(--red)" font-size="11.5" font-weight="600" class="l-zh">外网细水管</text>
+                <text x="180" y="35" text-anchor="middle" fill="var(--red)" font-size="11" font-weight="600" class="l-en">Narrow internet pipe</text>
+                <circle cx="342" cy="31" r="5.5" stroke="var(--red-soft)" stroke-width="2" />
+                <circle cx="342" cy="31" r="5.5" stroke="var(--red)" stroke-width="2" stroke-dasharray="9 26" stroke-linecap="round" class="anim-spin" />
+              </g>
+
+              <!-- Stage 2 & 3 Layer: Inflow + Wide Outflow Pipes -->
+              <g class="st-layer st-pipes-cache">
+                <line x1="90" y1="49" x2="118" y2="49" stroke="var(--line-strong)" stroke-width="6" />
+                <line x1="90" y1="49" x2="118" y2="49" stroke="var(--blue)" stroke-width="2.2" stroke-linecap="round" class="anim-trickle" />
+                <polygon points="116,44 123,49 116,54" fill="var(--blue)" />
+                <text x="106" y="37" text-anchor="middle" fill="var(--muted)" font-size="10" class="l-zh">提前蓄</text>
+                <text x="106" y="37" text-anchor="middle" fill="var(--muted)" font-size="9.5" class="l-en">Preload</text>
+
+                <line x1="236" y1="49" x2="263" y2="49" stroke="var(--blue-soft)" stroke-width="13" />
+                <line x1="236" y1="49" x2="263" y2="49" stroke="var(--blue)" stroke-width="3.6" stroke-linecap="round" class="anim-fast-flow" />
+                <polygon points="261,42 269,49 261,56" fill="var(--blue)" />
+                <text x="252" y="33" text-anchor="middle" fill="var(--blue)" font-size="10.5" font-weight="700" class="l-zh">大水管</text>
+                <text x="252" y="33" text-anchor="middle" fill="var(--blue)" font-size="9.5" font-weight="700" class="l-en">Fast LAN</text>
+              </g>
+
+              <!-- Stage 2 & 3 Layer: Center Reservoir Tank (Home PC) -->
+              <g class="st-layer st-cache">
+                <rect x="124" y="10" width="112" height="78" rx="12" fill="var(--card)" />
+                <g clip-path="url(#tank-clip)">
+                  <path class="anim-wave-2" d="M110 56 Q124 51 138 56 T166 56 T194 56 T222 56 T250 56 T278 56 T306 56 V92 H110 Z" fill="var(--blue)" opacity="0.14" />
+                  <path class="anim-wave-1" d="M110 59 Q124 54 138 59 T166 59 T194 59 T222 59 T250 59 T278 59 T306 59 V92 H110 Z" fill="var(--blue)" opacity="0.23" />
+                </g>
+                <rect x="124" y="10" width="112" height="78" rx="12" stroke="var(--blue)" stroke-width="1.6" />
+                <circle cx="144" cy="27" r="3.6" fill="var(--green)" class="st-layer st-live anim-live" />
+                <text x="182" y="31" text-anchor="middle" fill="var(--blue)" font-size="13" font-weight="700" class="l-zh">家里电脑</text>
+                <text x="182" y="31" text-anchor="middle" fill="var(--blue)" font-size="12.5" font-weight="700" class="l-en">Home PC</text>
+                <text x="180" y="47" text-anchor="middle" fill="var(--muted)" font-size="10.5">FN Media Cache</text>
+                <text x="180" y="75" text-anchor="middle" fill="var(--blue)" font-size="11.5" font-weight="700" class="l-zh">本地蓄水池</text>
+                <text x="180" y="75" text-anchor="middle" fill="var(--blue)" font-size="11" font-weight="700" class="l-en">Local Reservoir</text>
+              </g>
+
+              <!-- Right: TV / Phone Player -->
+              <rect x="270" y="20" width="84" height="58" rx="10" fill="var(--card)" stroke="var(--line-strong)" stroke-width="1.2" />
+              <text x="312" y="44" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="700" class="l-zh">电视 / 手机</text>
+              <text x="312" y="44" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700" class="l-en">TV / Phone</text>
+              <text x="312" y="61" text-anchor="middle" fill="var(--muted)" font-size="10.5" class="st-layer st-sub-1 l-zh">边拉边播</text>
+              <text x="312" y="61" text-anchor="middle" fill="var(--muted)" font-size="10" class="st-layer st-sub-1 l-en">Direct stream</text>
+              <text x="312" y="61" text-anchor="middle" fill="var(--blue)" font-size="10.5" font-weight="600" class="st-layer st-sub-23 l-zh">Wi-Fi 直读</text>
+              <text x="312" y="61" text-anchor="middle" fill="var(--blue)" font-size="10" font-weight="600" class="st-layer st-sub-23 l-en">LAN Wi-Fi</text>
+
+              <!-- Bottom Status Pill for Stage 1 -->
+              <g class="st-layer st-pill-1">
+                <rect x="64" y="116" width="232" height="32" rx="16" fill="var(--red-soft)" />
+                <text x="180" y="136.5" text-anchor="middle" fill="var(--red)" font-size="12" font-weight="600" class="l-zh">没有缓存：高峰期容易卡顿转圈</text>
+                <text x="180" y="136.5" text-anchor="middle" fill="var(--red)" font-size="11" font-weight="600" class="l-en">No cache: buffers during peak hours</text>
+              </g>
+
+              <!-- Bottom Status Pill for Stage 2 -->
+              <g class="st-layer st-pill-2">
+                <rect x="54" y="116" width="252" height="32" rx="16" fill="var(--blue-soft)" />
+                <text x="180" y="136.5" text-anchor="middle" fill="var(--blue)" font-size="12" font-weight="600" class="l-zh">电脑隔在中间：提前蓄水，看片不卡</text>
+                <text x="180" y="136.5" text-anchor="middle" fill="var(--blue)" font-size="11" font-weight="600" class="l-en">PC in the middle: preloaded for LAN playback</text>
+              </g>
+
+              <!-- Stage 3 Layer: Phone Remote Rising Below Home PC -->
+              <g class="st-layer st-phone">
+                <line x1="180" y1="114" x2="180" y2="95" stroke="var(--green-soft)" stroke-width="7" />
+                <line x1="180" y1="114" x2="180" y2="95" stroke="var(--green)" stroke-width="2.2" stroke-linecap="round" class="anim-cmd-up" />
+                <polygon points="175,97 185,97 180,89" fill="var(--green)" />
+                <text x="213" y="106" fill="var(--green)" font-size="10.5" font-weight="600" class="l-zh">发指令</text>
+                <text x="216" y="106" fill="var(--green)" font-size="10" font-weight="600" class="l-en">Control</text>
+
+                <rect x="78" y="114" width="204" height="44" rx="10" fill="var(--card)" stroke="var(--green)" stroke-width="1.4" />
+                <text x="180" y="133" text-anchor="middle" fill="var(--text)" font-size="12" font-weight="700" class="l-zh">手机浏览器（管理页）</text>
+                <text x="180" y="149" text-anchor="middle" fill="var(--green)" font-size="10.5" font-weight="600" class="l-zh">远程选片缓存，电脑后台干活</text>
+                <text x="180" y="133" text-anchor="middle" fill="var(--text)" font-size="11.5" font-weight="700" class="l-en">Phone Browser (Web Admin)</text>
+                <text x="180" y="149" text-anchor="middle" fill="var(--green)" font-size="10" font-weight="600" class="l-en">Pick titles remotely, PC runs the cache</text>
+              </g>
+            </svg>
+          </div>
+
+          <div class="stage-tabs" role="tablist" aria-label="Stages">
+            <label for="st-1"><span class="stage-dot"></span><span class="l-zh">直连慢</span><span class="l-en">Direct</span></label>
+            <label for="st-2"><span class="stage-dot"></span><span class="l-zh">蓄水池</span><span class="l-en">Reservoir</span></label>
+            <label for="st-3"><span class="stage-dot"></span><span class="l-zh">手机遥控</span><span class="l-en">Remote</span></label>
+          </div>
+        </div>
+
+        <div class="scrolly-beats">
+          <label for="st-1" class="beat" data-stage="1">
+            <div class="beat-title"><span class="l-zh">没有缓存：直接拉远端</span><span class="l-en">Without Cache: Slow Direct Stream</span></div>
+            <div class="beat-desc"><span class="l-zh">高清片体积大，电视直接走外网实时拉取，晚高峰或网速一掉就会转圈</span><span class="l-en">High-bitrate video pulled live over the internet stalls whenever network speed dips</span></div>
+          </label>
+          <label for="st-2" class="beat" data-stage="2">
+            <div class="beat-title"><span class="l-zh">加上缓存：家里电脑做「蓄水池」</span><span class="l-en">With Cache: Home PC as a Reservoir</span></div>
+            <div class="beat-desc"><span class="l-zh">电脑隔在服务器与电视中间提前蓄水，已缓存走家庭 Wi-Fi 直读，未缓存边看边存</span><span class="l-en">The PC sits between the server and TV, storing movies ahead of time for fast LAN playback and caching uncached video on the fly</span></div>
+          </label>
+          <label for="st-3" class="beat" data-stage="3">
+            <div class="beat-title"><span class="l-zh">手机当遥控器，电脑不可缺少</span><span class="l-en">Phone Controls It, PC Does the Work</span></div>
+            <div class="beat-desc"><span class="l-zh">不用总坐到电脑前，手机连管理页就能选片下载；真正存片和供片靠电脑，看片与下载时电脑需开机</span><span class="l-en">Queue downloads from a phone browser without sitting at the desk; the PC still stores and serves every file, so keep it powered on while watching or caching</span></div>
+          </label>
+        </div>
+      </div>
+
+      <div class="port-strip">
+        <div class="port-box">
+          <div class="port-num blue">28005</div>
+          <div class="port-label"><span class="l-zh">播放器代理，填进手机和电视的飞牛影视</span><span class="l-en">Player proxy for phone &amp; TV FNTV apps</span></div>
+        </div>
+        <div class="port-box">
+          <div class="port-num green">28006</div>
+          <div class="port-label"><span class="l-zh">手机管理页，浏览器打开选片和管缓存</span><span class="l-en">Web admin for browsing &amp; caching on mobile</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 1. 路由器绑定 IP / Bind Static IP -->
+    <section id="step-1" class="card">
+      <div class="sec-head">
+        <span class="step-num">1</span>
+        <h2><span class="l-zh">路由器把电脑 MAC 绑定固定 IP</span><span class="l-en">Bind the Computer's MAC to a Static IP</span></h2>
+      </div>
+
+      <ol class="steps">
+        <!-- Windows Step 1 -->
+        <li class="only-win l-zh">
+          打开当前网络属性，先关随机 MAC 再抄地址
+          <div class="path">
+            <span class="ui">设置</span><span class="path-sep">›</span>
+            <span class="ui">网络和 Internet</span><span class="path-sep">›</span>
+            <span class="ui">WLAN</span><span class="path-sep">›</span>
+            <span class="ui">管理已知网络</span><span class="path-sep">›</span>
+            <span class="ui">家里 Wi-Fi 属性</span>
+          </div>
+          <div class="group mt-8">
+            <div class="group-row">
+              <div class="row-top"><span class="row-k">随机硬件地址</span><span class="pill green">改为关闭</span></div>
+              <div class="row-desc">用 Wi-Fi 时关闭并重连一次，否则电脑 MAC 变动会导致绑定失效；插网线可跳过</div>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">IPv4 地址（示例）</span>
+              <span class="row-v">192.168.1.50</span>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">物理地址 MAC（示例）</span>
+              <span class="row-v">AA-BB-CC-11-22-33</span>
+            </div>
+          </div>
+        </li>
+
+        <li class="only-win l-en">
+          Turn off randomized MAC on home Wi-Fi, then note IP and MAC
+          <div class="path">
+            <span class="ui">Settings</span><span class="path-sep">›</span>
+            <span class="ui">Network &amp; internet</span><span class="path-sep">›</span>
+            <span class="ui">Wi-Fi</span><span class="path-sep">›</span>
+            <span class="ui">Manage known networks</span><span class="path-sep">›</span>
+            <span class="ui">Home Wi-Fi</span>
+          </div>
+          <div class="group mt-8">
+            <div class="group-row">
+              <div class="row-top"><span class="row-k">Random hardware addresses</span><span class="pill green">Set to Off</span></div>
+              <div class="row-desc">Reconnect Wi-Fi after disabling so the MAC address stays stable; skip this on Ethernet</div>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">IPv4 address (example)</span>
+              <span class="row-v">192.168.1.50</span>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">Physical address MAC</span>
+              <span class="row-v">AA-BB-CC-11-22-33</span>
+            </div>
+          </div>
+        </li>
+
+        <!-- macOS Step 1 -->
+        <li class="only-mac l-zh">
+          打开当前网络详情，先关随机 MAC 再抄地址
+          <div class="path">
+            <span class="ui">系统设置</span><span class="path-sep">›</span>
+            <span class="ui">网络</span><span class="path-sep">›</span>
+            <span class="ui">Wi-Fi</span><span class="path-sep">›</span>
+            <span class="ui">家里 Wi-Fi 详细信息…</span>
+          </div>
+          <div class="group mt-8">
+            <div class="group-row">
+              <div class="row-top"><span class="row-k">私有无线局域网地址</span><span class="pill green">关闭或固定</span></div>
+              <div class="row-desc">旧版叫「私有 Wi-Fi 地址」，改完点「好」重连一次；插网线在「以太网」查看即可</div>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">IP 地址（TCP/IP）</span>
+              <span class="row-v">192.168.1.50</span>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">MAC 地址（硬件）</span>
+              <span class="row-v">aa:bb:cc:11:22:33</span>
+            </div>
+          </div>
+        </li>
+
+        <li class="only-mac l-en">
+          Turn off rotating MAC on home Wi-Fi, then note IP and MAC
+          <div class="path">
+            <span class="ui">System Settings</span><span class="path-sep">›</span>
+            <span class="ui">Network</span><span class="path-sep">›</span>
+            <span class="ui">Wi-Fi</span><span class="path-sep">›</span>
+            <span class="ui">Home Wi-Fi Details…</span>
+          </div>
+          <div class="group mt-8">
+            <div class="group-row">
+              <div class="row-top"><span class="row-k">Private Wi-Fi Address</span><span class="pill green">Off or Fixed</span></div>
+              <div class="row-desc">Click OK to reconnect with a stable MAC; on Ethernet, open Ethernet settings directly</div>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">IP address (TCP/IP)</span>
+              <span class="row-v">192.168.1.50</span>
+            </div>
+            <div class="group-row inline">
+              <span class="row-k muted">MAC address (Hardware)</span>
+              <span class="row-v">aa:bb:cc:11:22:33</span>
+            </div>
+          </div>
+        </li>
+
+        <li class="l-zh">浏览器打开路由器后台（常见为 <code>192.168.1.1</code>、<code>192.168.0.1</code> 或 <code>192.168.31.1</code>，机身背面标签有写），输入管理密码登录</li>
+        <li class="l-en">Open the router admin page in a browser (typically <code>192.168.1.1</code>, <code>192.168.0.1</code>, or <code>192.168.31.1</code> — printed on the router label) and sign in</li>
+
+        <li class="l-zh">找到 <strong>IP 与 MAC 绑定</strong>（或「静态 IP 分配」），新增记录并填入刚抄下的 MAC 与 IP，保存生效</li>
+        <li class="l-en">Open <strong>DHCP Static IP / Address Reservation</strong>, add a rule pairing that MAC address with the IP, and save</li>
+      </ol>
+
+      <div class="note">
+        <span class="l-zh">记下绑定好的 <strong>电脑固定 IP</strong>，后面手机和电视配置都填它</span>
+        <span class="l-en">Keep this <strong>static PC IP</strong> handy for the phone and TV steps below</span>
+      </div>
+
+      <details>
+        <summary><span class="l-zh">常见路由器菜单位置与命令行查法</span><span class="l-en">Router menu paths &amp; command-line lookup</span></summary>
+        <div class="details-body">
+          <table class="brand-table l-zh">
+            <tr><th>华为 / 荣耀</th><td>更多功能 › 网络设置 › 局域网 › 静态 IP 分配</td></tr>
+            <tr><th>小米 / 红米</th><td>常用设置 › 局域网设置 › DHCP 静态 IP 分配</td></tr>
+            <tr><th>TP-Link / 水星</th><td>路由设置 › IP 与 MAC 绑定</td></tr>
+            <tr><th>华硕</th><td>内部网络 › DHCP 服务器 › 手动指定 IP</td></tr>
+          </table>
+          <table class="brand-table l-en">
+            <tr><th>TP-Link</th><td>Advanced › Network › DHCP Server › Address Reservation</td></tr>
+            <tr><th>ASUS</th><td>LAN › DHCP Server › Manually Assigned IP</td></tr>
+            <tr><th>Xiaomi</th><td>Common Settings › LAN › DHCP Static IP Assignment</td></tr>
+            <tr><th>Huawei</th><td>More Functions › Network Settings › LAN › Static IP</td></tr>
+          </table>
+          <div class="only-win l-zh">命令行查法：按 <code>Win + R</code> 输入 <code>cmd</code> 回车，运行 <code>ipconfig /all</code> 看「物理地址」和「IPv4 地址」</div>
+          <div class="only-win l-en">CLI shortcut: press <code>Win + R</code>, run <code>cmd</code>, then <code>ipconfig /all</code> for Physical Address and IPv4 Address</div>
+          <div class="only-mac l-zh">终端查法：打开「终端」运行 <code>ifconfig en0</code>，<code>ether</code> 后为 MAC，<code>inet</code> 后为 IP</div>
+          <div class="only-mac l-en">Terminal shortcut: run <code>ifconfig en0</code> — <code>ether</code> is the MAC address, <code>inet</code> is the IP</div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 2. 安装软件 / Install App -->
+    <section id="step-2" class="card">
+      <div class="sec-head">
+        <span class="step-num">2</span>
+        <h2><span class="l-zh">安装 FN Media Cache</span><span class="l-en">Install FN Media Cache</span></h2>
+      </div>
+
+      <!-- Windows Install -->
+      <div class="only-win">
+        <ol class="steps l-zh">
+          <li>双击 <code>fn-media-cache-...-setup.exe</code> 按提示安装（便携版 <code>.zip</code> 解压后直接运行 <code>FN Media Cache.exe</code>）</li>
+          <li>打开桌面或开始菜单里的 <strong>FN Media Cache</strong></li>
+          <li>弹出 <strong>Windows 防火墙</strong> 提示时，勾选 <span class="ui">专用网络</span> 并点 <span class="ui">允许访问</span>，否则手机和电视连不上</li>
+        </ol>
+        <ol class="steps l-en">
+          <li>Run <code>fn-media-cache-...-setup.exe</code> to install (or unzip the portable <code>.zip</code> and launch <code>FN Media Cache.exe</code>)</li>
+          <li>Open <strong>FN Media Cache</strong> from the desktop or Start menu</li>
+          <li>When <strong>Windows Firewall</strong> prompts, check <span class="ui">Private networks</span> and click <span class="ui">Allow</span> so LAN devices can connect</li>
+        </ol>
+
+        <details>
+          <summary><span class="l-zh">遇到安全提示或关闭窗口</span><span class="l-en">Security prompt &amp; closing the window</span></summary>
+          <div class="details-body">
+            <ul class="sub-list l-zh">
+              <li>蓝色「Windows 已保护电脑」弹窗：点 <span class="ui">更多信息</span> › <span class="ui">仍要运行</span></li>
+              <li>点右上角关闭窗口：软件会缩到右下角托盘继续运行；彻底关闭需右键托盘图标选 <span class="ui">退出 FN Media Cache</span></li>
+            </ul>
+            <ul class="sub-list l-en">
+              <li>Windows SmartScreen blue prompt: click <span class="ui">More info</span> › <span class="ui">Run anyway</span></li>
+              <li>Closing the window hides the app to the system tray while background caching keeps running; right-click the tray icon and choose <span class="ui">退出 FN Media Cache</span> (Quit) to stop</li>
+            </ul>
+          </div>
+        </details>
+      </div>
+
+      <!-- macOS Install -->
+      <div class="only-mac">
+        <ol class="steps l-zh">
+          <li>双击解压 <code>fn-media-cache-...-macos-arm64.zip</code>，把 <strong>FN Media Cache.app</strong> 拖进 <span class="ui">应用程序</span></li>
+          <li>打开 <strong>FN Media Cache</strong></li>
+          <li>弹出「查找本地网络上的设备」提示时点 <span class="ui">允许</span>，否则手机和电视连不上</li>
+        </ol>
+        <ol class="steps l-en">
+          <li>Unzip <code>fn-media-cache-...-macos-arm64.zip</code> and drag <strong>FN Media Cache.app</strong> into <span class="ui">Applications</span></li>
+          <li>Launch <strong>FN Media Cache</strong></li>
+          <li>Click <span class="ui">Allow</span> when macOS asks for Local Network access so phones and TVs can connect</li>
+        </ol>
+
+        <details>
+          <summary><span class="l-zh">遇到未验证提示或关闭窗口</span><span class="l-en">Unverified app prompt &amp; closing the window</span></summary>
+          <div class="details-body">
+            <ul class="sub-list l-zh">
+              <li>提示无法验证开发者：先点关闭，打开 <span class="ui">系统设置</span> › <span class="ui">隐私与安全性</span>，拉到底部点 <span class="ui">仍要打开</span></li>
+              <li>关掉窗口后服务继续运行，点顶部菜单栏图标可重新打开；按 <code>⌘Q</code> 或在菜单栏选 <span class="ui">退出 FN Media Cache</span> 才会停止</li>
+            </ul>
+            <ul class="sub-list l-en">
+              <li>Unverified developer alert: close it, open <span class="ui">System Settings</span> › <span class="ui">Privacy &amp; Security</span>, scroll down, and click <span class="ui">Open Anyway</span></li>
+              <li>Closing the window keeps the proxy running; reopen from the top menu bar icon, or press <code>⌘Q</code> to stop completely</li>
+            </ul>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <!-- 3. 填写设置参数 / Configure Settings -->
+    <section id="step-3" class="card">
+      <div class="sec-head">
+        <span class="step-num">3</span>
+        <h2><span class="l-zh">填写软件设置参数</span><span class="l-en">Fill In Initial Settings</span></h2>
+      </div>
+
+      <div class="group mb-12 l-zh">
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">服务器地址</span><span class="pill">必填</span></div>
+          <div class="row-desc">远端飞牛影视完整地址，带 <code>http://</code> 或 <code>https://</code> 与端口（如 <code>https://xxx:5667</code>），末尾不加 <code>/v</code></div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">缓存目录</span><span class="pill">可选</span></div>
+          <div class="row-desc">点 <span class="ui">更改</span> 选到空间大的磁盘（<span class="only-win">如 D 盘</span><span class="only-mac">如外接硬盘</span>），不改则存默认目录</div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">允许局域网设备连接</span><span class="pill green">保持开启</span></div>
+          <div class="row-desc">保持打开，手机和电视才能通过家里电脑连接</div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">手机管理密码</span><span class="pill">可选</span></div>
+          <div class="row-desc">填 4–6 位数字或字母，留空会自动生成 4 位随机数字</div>
+        </div>
+      </div>
+
+      <div class="group mb-12 l-en">
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">Server Address (<code>服务器地址</code>)</span><span class="pill">Required</span></div>
+          <div class="row-desc">Full remote FNTV origin with <code>http://</code> or <code>https://</code> and port (e.g. <code>https://xxx:5667</code>), without <code>/v</code></div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">Cache Directory (<code>缓存目录</code>)</span><span class="pill">Optional</span></div>
+          <div class="row-desc">Click <span class="ui">更改</span> to pick a drive with plenty of free space (<span class="only-win">such as D:</span><span class="only-mac">such as an external disk</span>), or keep the default</div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">Allow LAN Access (<code>允许局域网设备连接</code>)</span><span class="pill green">Keep On</span></div>
+          <div class="row-desc">Keep enabled so phones and TVs on home Wi-Fi can connect</div>
+        </div>
+        <div class="group-row">
+          <div class="row-top"><span class="row-k">Mobile Passcode (<code>手机管理密码</code>)</span><span class="pill">Optional</span></div>
+          <div class="row-desc">4–6 characters, or leave blank to auto-generate a 4-digit PIN</div>
+        </div>
+      </div>
+
+      <ol class="steps l-zh">
+        <li>首次打开进入 <span class="ui">开始使用</span> 页，按上方填好四项</li>
+        <li>点 <span class="ui">保存并启动</span>，左下角亮起绿点「代理运行中」即完成</li>
+      </ol>
+      <ol class="steps l-en">
+        <li>Fill in the fields above on the first-run screen (<span class="ui">开始使用</span>)</li>
+        <li>Click <span class="ui">保存并启动</span> (Save &amp; Start) and confirm the green running dot appears at the bottom-left</li>
+      </ol>
+
+      <details>
+        <summary><span class="l-zh">其他可选设置（不改也能用）</span><span class="l-en">Optional settings (safe to leave as default)</span></summary>
+        <div class="details-body">
+          <ul class="sub-list l-zh">
+            <li><strong>缓存上限与迁移</strong>（<span class="ui">设置</span> › <span class="ui">空间与清理</span>）：默认上限 20 GiB，可按硬盘空余调大或后续迁移缓存目录</li>
+            <li><strong>自动预取后续剧集</strong>（<span class="ui">设置</span> › <span class="ui">播放与下载</span>）：追剧时开启，看当前集时自动提前缓存后几集</li>
+            <li class="only-mac"><strong>播放或下载时防止休眠</strong>（<span class="ui">设置</span> › <span class="ui">播放与下载</span> 或顶部菜单栏）：缓存大片时防止自动休眠</li>
+            <li><strong>备用地址</strong>（<span class="ui">设置</span> › <span class="ui">连接</span>）：同一服务器有多条线路时每行填一个，主线路断开自动切换</li>
+            <li><strong>端口</strong>：默认代理 <code>28005</code>、管理页 <code>28006</code>，不用改</li>
+          </ul>
+          <ul class="sub-list l-en">
+            <li><strong>Cache limit &amp; folder move</strong> (<span class="ui">设置</span> › <span class="ui">空间与清理</span>): defaults to 20 GiB; increase or migrate the folder later anytime</li>
+            <li><strong>Auto-prefetch next episodes</strong> (<span class="ui">设置</span> › <span class="ui">播放与下载</span>): enable to pre-cache upcoming episodes while watching a series</li>
+            <li class="only-mac"><strong>Prevent idle sleep</strong> (<span class="ui">设置</span> › <span class="ui">播放与下载</span> or menu bar): keeps the Mac awake during active playback or downloads</li>
+            <li><strong>Alternate URLs</strong> (<span class="ui">设置</span> › <span class="ui">连接</span>): add backup origins for the same server (one per line) for automatic failover</li>
+            <li><strong>Ports</strong>: defaults are <code>28005</code> (proxy) and <code>28006</code> (web admin); no change needed</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- 4. 手机扫码 / Scan QR -->
+    <section id="step-4" class="card">
+      <div class="sec-head">
+        <span class="step-num">4</span>
+        <h2><span class="l-zh">手机扫码打开管理页</span><span class="l-en">Scan QR Code to Open Mobile Admin</span></h2>
+      </div>
+
+      <div class="qr-demo" aria-label="Desktop bottom-left status card and hover QR popover">
+        <div class="mock-panel">
+          <div class="mock-head"><span class="mock-dot"></span>代理运行中</div>
+          <div class="mock-item">
+            <div class="mock-item-top"><span>播放器代理</span></div>
+            <div class="mock-addr">192.168.1.50:28005</div>
+          </div>
+          <div class="mock-item focus">
+            <div class="mock-item-top">
+              <span>手机管理页</span>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--blue)" stroke-width="2" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.2" />
+                <rect x="14" y="3" width="7" height="7" rx="1.2" />
+                <rect x="3" y="14" width="7" height="7" rx="1.2" />
+                <path d="M14 14h3v3h-3zM20 14v3M14 20h7" />
+              </svg>
+            </div>
+            <div class="mock-addr">192.168.1.50:28006</div>
+          </div>
+        </div>
+
+        <div class="demo-arrow" aria-hidden="true">
+          <span class="l-zh">鼠标移上</span>
+          <span class="l-en">Hover</span>
+          <svg width="20" height="14" viewBox="0 0 20 14" fill="none">
+            <path d="M2 7h15M12 2l5 5-5 5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </div>
+
+        <div class="mock-panel pop">
+          <div class="qr-pop-scan">
+            <div class="qr-mini">
+              <svg viewBox="0 0 21 21" fill="#111318" aria-hidden="true">
+                <path d="M0 0h7v7H0zM1 1v5h5V1zM2 2h3v3H2zM14 0h7v7h-7zM15 1v5h5V1zM16 2h3v3h-3zM0 14h7v7H0zM1 15v5h5v-5zM2 16h3v3H2z" fill-rule="evenodd" />
+                <rect x="9" y="1" width="2" height="2" /><rect x="11" y="4" width="2" height="2" />
+                <rect x="9" y="8" width="3" height="3" /><rect x="2" y="9" width="3" height="2" />
+                <rect x="14" y="9" width="2" height="2" /><rect x="18" y="9" width="3" height="2" />
+                <rect x="9" y="13" width="2" height="3" /><rect x="13" y="13" width="3" height="2" />
+                <rect x="18" y="14" width="2" height="3" /><rect x="11" y="18" width="4" height="2" />
+                <rect x="17" y="18" width="3" height="2" />
+              </svg>
+            </div>
+            <div class="qr-pop-title">扫码免密登录</div>
+            <div class="qr-pop-sub">2 分钟内单次有效</div>
+          </div>
+          <div class="qr-pop-manual">
+            <div class="qr-pop-head">浏览器手动打开</div>
+            <div class="qr-pop-row"><span>地址</span><code>192.168.1.50:28006</code></div>
+            <div class="qr-pop-row"><span>密码</span><span class="qr-pop-pin">4829</span></div>
+          </div>
+        </div>
+      </div>
+
+      <ol class="steps l-zh">
+        <li>手机连上家庭 Wi-Fi</li>
+        <li>电脑端鼠标移到左下角 <strong>手机管理页</strong> 上，弹出二维码（<span class="ui">设置</span> › <span class="ui">连接</span> 里也能打开）</li>
+        <li>用手机自带 <strong>相机</strong>、<strong>浏览器</strong> 或 <strong>微信扫一扫</strong> 扫描，点开链接直接免密进入</li>
+        <li>进到手机管理页后，点底部 <span class="ui">设置</span> › <span class="ui">连接</span>，点「播放器代理」旁的 <span class="ui">复制</span>，下一步直接粘贴即可</li>
+      </ol>
+
+      <ol class="steps l-en">
+        <li>Connect the phone to the same home Wi-Fi</li>
+        <li>Hover over <strong>手机管理页</strong> at the bottom-left of the desktop app (or the QR icon under <span class="ui">设置</span> › <span class="ui">连接</span>)</li>
+        <li>Scan the QR code with the phone's camera or browser and open the link for instant one-time login (valid 2 minutes)</li>
+        <li>Inside the mobile page, tap <span class="ui">设置</span> › <span class="ui">连接</span> and tap <span class="ui">复制</span> next to <strong>播放器代理</strong> to copy the proxy URL for the next step</li>
+      </ol>
+
+      <details>
+        <summary><span class="l-zh">以后不想每次扫码</span><span class="l-en">Save for one-tap access later</span></summary>
+        <div class="details-body">
+          <ul class="sub-list l-zh">
+            <li>在系统浏览器里点 <span class="ui">添加到主屏幕</span> 或存书签（微信打开时先点右上角选「在浏览器中打开」）</li>
+            <li>需要输访问密码时，看悬浮卡片底部的「密码」栏，或在 <span class="ui">设置</span> › <span class="ui">连接</span> 中查看与修改</li>
+          </ul>
+          <ul class="sub-list l-en">
+            <li>Use the browser menu to <span class="ui">Add to Home Screen</span> or bookmark the page</li>
+            <li>If prompted for a passcode later, use the PIN shown at the bottom of the desktop QR card (or under <span class="ui">设置</span> › <span class="ui">连接</span>)</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- 5. 手机飞牛登录 / Phone FNTV App -->
+    <section id="step-5" class="card">
+      <div class="sec-head">
+        <span class="step-num">5</span>
+        <h2><span class="l-zh">手机飞牛填写服务器和账号密码</span><span class="l-en">Sign In on the Phone FNTV App</span></h2>
+      </div>
+
+      <div class="group mb-12">
+        <div class="group-row inline">
+          <span class="row-k muted"><span class="l-zh">服务器地址</span><span class="l-en">Server URL</span></span>
+          <span class="row-v blue">http://192.168.1.50:28005</span>
+        </div>
+        <div class="group-row inline">
+          <span class="row-k muted"><span class="l-zh">账号与密码</span><span class="l-en">Account</span></span>
+          <span class="row-v plain"><span class="l-zh">原飞牛影视账号密码</span><span class="l-en">Existing FNTV login</span></span>
+        </div>
+      </div>
+
+      <ol class="steps l-zh">
+        <li>手机连好家庭 Wi-Fi，打开 <strong>飞牛影视</strong>（或 <strong>飞牛</strong>）App，进入手动输入服务器页面</li>
+        <li>在服务器地址栏直接粘贴步骤 4 复制的地址（或手动填 <code class="port-blue">http://电脑固定IP:28005</code>，不要开 HTTPS；分两格时分别填 IP 和 <code>28005</code>）</li>
+        <li>输入飞牛账号密码登录，看到海报墙后，管理页里的「媒体库」也会同步解锁</li>
+      </ol>
+
+      <ol class="steps l-en">
+        <li>On home Wi-Fi, open the <strong>FNTV (飞牛影视 / 飞牛)</strong> mobile app and choose manual server entry</li>
+        <li>Paste the proxy address copied in Step 4 — or type <code class="port-blue">http://PC_STATIC_IP:28005</code> with HTTPS off (if split into two fields, enter the IP and port <code>28005</code>)</li>
+        <li>Sign in with the existing FNTV username and password; once the library loads, the web admin's Library tab also unlocks</li>
+      </ol>
+    </section>
+
+    <!-- 6. 电视填写 IP 和端口 / TV IP & Port -->
+    <section id="step-6" class="card">
+      <div class="sec-head">
+        <span class="step-num">6</span>
+        <h2><span class="l-zh">电视填写 IP 和端口</span><span class="l-en">Enter PC IP &amp; Port on the TV</span></h2>
+      </div>
+
+      <div class="group mb-12">
+        <div class="group-row inline">
+          <span class="row-k muted"><span class="l-zh">IP 地址</span><span class="l-en">IP Address</span></span>
+          <span class="row-v"><span class="l-zh">192.168.1.50（电脑固定 IP）</span><span class="l-en">192.168.1.50 (Static PC IP)</span></span>
+        </div>
+        <div class="group-row inline">
+          <span class="row-k muted"><span class="l-zh">端口</span><span class="l-en">Port</span></span>
+          <span class="row-v blue">28005</span>
+        </div>
+        <div class="group-row inline">
+          <span class="row-k muted"><span class="l-zh">协议</span><span class="l-en">Protocol</span></span>
+          <span class="row-v plain"><span class="l-zh">HTTP（不要勾 HTTPS）</span><span class="l-en">HTTP (keep HTTPS off)</span></span>
+        </div>
+      </div>
+
+      <ol class="steps l-zh">
+        <li>电视连上同一个家庭 Wi-Fi（或接在同一台路由器下）</li>
+        <li>打开 <strong>飞牛影视 TV</strong>，选择 <span class="ui">手动输入</span>（或「自定义连接」）</li>
+        <li>按上方填写并点连接，等待进入登录页（单输入框时直接填 <code>http://电脑固定IP:28005</code>）</li>
+      </ol>
+
+      <ol class="steps l-en">
+        <li>Connect the TV to the same home Wi-Fi or router</li>
+        <li>Open <strong>FNTV TV (飞牛影视 TV)</strong> and choose manual / custom server connection</li>
+        <li>Enter the static PC IP and port <code class="port-blue">28005</code> (or <code>http://PC_STATIC_IP:28005</code> if a single box) and connect</li>
+      </ol>
+    </section>
+
+    <!-- 7. 手机扫电视码 / Scan TV QR -->
+    <section id="step-7" class="card">
+      <div class="sec-head">
+        <span class="step-num">7</span>
+        <h2><span class="l-zh">手机扫电视二维码登录</span><span class="l-en">Scan the TV QR Code with the Phone</span></h2>
+      </div>
+
+      <div class="flow-list l-zh">
+        <div class="flow-card">
+          <span class="flow-idx">1</span>
+          <div>
+            <div class="flow-title">电视出码</div>
+            <div class="flow-desc">在登录页选 <span class="ui">扫码登录</span></div>
+          </div>
+        </div>
+        <div class="flow-card">
+          <span class="flow-idx">2</span>
+          <div>
+            <div class="flow-title">手机扫码</div>
+            <div class="flow-desc">打开已登录的飞牛 App，点首页 <strong>左上角头像</strong> › <span class="ui">扫一扫</span></div>
+          </div>
+        </div>
+        <div class="flow-card">
+          <span class="flow-idx">3</span>
+          <div>
+            <div class="flow-title">确认授权</div>
+            <div class="flow-desc">点 <span class="ui">确认授权</span>（或「同意登录」），电视自动进入片库</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="flow-list l-en">
+        <div class="flow-card">
+          <span class="flow-idx">1</span>
+          <div>
+            <div class="flow-title">Show TV QR</div>
+            <div class="flow-desc">Choose <span class="ui">扫码登录</span> (QR Login) on the TV screen</div>
+          </div>
+        </div>
+        <div class="flow-card">
+          <span class="flow-idx">2</span>
+          <div>
+            <div class="flow-title">Scan on Phone</div>
+            <div class="flow-desc">Open the signed-in FN App, tap the <strong>top-left avatar</strong> › <span class="ui">扫一扫</span> (Scan)</div>
+          </div>
+        </div>
+        <div class="flow-card">
+          <span class="flow-idx">3</span>
+          <div>
+            <div class="flow-title">Confirm Login</div>
+            <div class="flow-desc">Tap <span class="ui">确认授权</span> (Confirm) and the TV loads the library</div>
+          </div>
+        </div>
+      </div>
+
+      <details>
+        <summary><span class="l-zh">扫码不成功怎么办</span><span class="l-en">Troubleshooting TV QR login</span></summary>
+        <div class="details-body">
+          <ul class="sub-list l-zh">
+            <li>检查电视与手机是否连在同一个家庭 Wi-Fi，以及家里电脑上的 FN Media Cache 是否显示「代理运行中」</li>
+            <li>仍扫不上时，在电视登录页切到 <span class="ui">账号密码登录</span>，用遥控器输入飞牛账号密码即可</li>
+          </ul>
+          <ul class="sub-list l-en">
+            <li>Verify that the TV, phone, and home PC are on the same home Wi-Fi and the desktop app shows running status</li>
+            <li>If QR scanning still fails, switch to password login on the TV and enter the FNTV credentials directly</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var qs = new URLSearchParams(location.search);
+
+      // Language auto-detect + persistence (URL ?lang= > saved > browser language)
+      var zh = document.getElementById('lang-zh');
+      var en = document.getElementById('lang-en');
+      function syncDocLang() {
+        var isEn = en && en.checked;
+        document.documentElement.lang = isEn ? 'en' : 'zh-CN';
+        document.title = isEn ? 'FN Media Cache Setup Guide' : 'FN Media Cache 使用说明';
+      }
+      if (zh && en) {
+        var savedLang = '';
+        try { savedLang = localStorage.getItem('fnmc-guide-lang') || ''; } catch (e) {}
+        var paramLang = qs.get('lang');
+        var navLangs = (navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || 'zh']);
+        var browserLang = /^zh/i.test(String(navLangs[0] || '')) ? 'zh' : 'en';
+        var pickLang = (paramLang === 'zh' || paramLang === 'en') ? paramLang : (savedLang || browserLang);
+        if (pickLang === 'en') en.checked = true;
+        syncDocLang();
+        var saveLang = function () {
+          syncDocLang();
+          try { localStorage.setItem('fnmc-guide-lang', en.checked ? 'en' : 'zh'); } catch (e) {}
+        };
+        zh.addEventListener('change', saveLang);
+        en.addEventListener('change', saveLang);
+      }
+
+      // OS switcher auto-detect + persistence (URL ?os= > saved > platform)
+      var win = document.getElementById('os-win');
+      var mac = document.getElementById('os-mac');
+      if (win && mac) {
+        var savedOs = '';
+        try { savedOs = localStorage.getItem('fnmc-guide-os') || ''; } catch (e) {}
+        var paramOs = qs.get('os');
+        var pickOs = (paramOs === 'win' || paramOs === 'mac') ? paramOs
+          : (savedOs || (/mac/i.test(navigator.platform || navigator.userAgent) ? 'mac' : 'win'));
+        if (pickOs === 'mac') mac.checked = true;
+        var saveOs = function () {
+          try { localStorage.setItem('fnmc-guide-os', mac.checked ? 'mac' : 'win'); } catch (e) {}
+        };
+        win.addEventListener('change', saveOs);
+        mac.addEventListener('change', saveOs);
+      }
+
+      // Scroll-driven 3-stage animation
+      var scrolly = document.getElementById('scrolly');
+      var sticky = document.getElementById('stage-sticky');
+      if (!scrolly || !sticky) return;
+      var beats = Array.prototype.slice.call(scrolly.querySelectorAll('.beat'));
+      var radios = [
+        document.getElementById('st-1'),
+        document.getElementById('st-2'),
+        document.getElementById('st-3'),
+      ];
+      var ticking = false;
+      function syncStage() {
+        ticking = false;
+        var scRect = scrolly.getBoundingClientRect();
+        if (scRect.bottom < 0 || scRect.top > window.innerHeight) return;
+        var stRect = sticky.getBoundingClientRect();
+        var triggerY = stRect.bottom + 56;
+        var active = 0;
+        for (var i = 0; i < beats.length; i++) {
+          if (beats[i].getBoundingClientRect().top <= triggerY) active = i;
+        }
+        if (scRect.bottom <= stRect.bottom + 110) active = beats.length - 1;
+        if (radios[active] && !radios[active].checked) radios[active].checked = true;
+      }
+      window.addEventListener('scroll', function () {
+        if (!ticking) {
+          ticking = true;
+          requestAnimationFrame(syncStage);
+        }
+      }, { passive: true });
+    })();
+  </script>
+</body>
+</html>
