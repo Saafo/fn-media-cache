@@ -22,15 +22,20 @@ const routes = shallowRef<Routes>()
 const sessions = shallowRef<Session[]>([])
 const probing = ref(false)
 const savingSetup = ref(false)
+const pickingSetupCache = ref(false)
 const busyJobId = ref('')
 let reading = false
 let generation = 0
 
 const setup = reactive({
   upstream: '',
+  cache_dir: '',
   lan_access: true,
   admin_passcode: '',
 })
+const setupCacheDirDisplay = computed(() =>
+  setup.cache_dir || props.desktop?.default_cache_dir || '',
+)
 
 const RING_CIRCUMFERENCE = 94.25
 const rangePrefix = '/v/api/v1/media/range/'
@@ -185,6 +190,20 @@ async function toggleJob(job: Download) {
   }
 }
 
+async function pickSetupCacheDir() {
+  if (pickingSetupCache.value || savingSetup.value) return
+  pickingSetupCache.value = true
+  try {
+    const chosen = await desktopCall('pick_cache_dir', undefined)
+    if (!chosen) return
+    setup.cache_dir = chosen === props.desktop?.default_cache_dir ? '' : chosen
+  } catch (error) {
+    emit('notice', errorText(error), 'error')
+  } finally {
+    pickingSetupCache.value = false
+  }
+}
+
 async function saveQuickSetup() {
   if (!props.desktop || savingSetup.value) return
   const upstream = setup.upstream.trim().replace(/\/+$/, '')
@@ -200,6 +219,7 @@ async function saveQuickSetup() {
       settings: {
         ...props.desktop.settings,
         upstream,
+        ...(setup.cache_dir ? { cache_dir: setup.cache_dir } : {}),
         lan_access: setup.lan_access,
         admin_passcode: passcode,
       },
@@ -230,6 +250,24 @@ async function saveQuickSetup() {
             <div class="set-info"><b>服务器地址</b></div>
             <input v-model="setup.upstream" type="url" class="input-wide" placeholder="http://192.168.1.10:5666" required>
           </label>
+          <div class="set-row stack-mobile">
+            <div class="set-info">
+              <b>缓存目录</b>
+              <code class="cache-path setup-cache-path" :title="setupCacheDirDisplay">{{ setupCacheDirDisplay }}</code>
+            </div>
+            <div class="head-actions">
+              <button type="button" class="btn sm" :disabled="pickingSetupCache || savingSetup" @click="pickSetupCacheDir">
+                {{ pickingSetupCache ? '选择中…' : '更改' }}
+              </button>
+              <button
+                v-if="setup.cache_dir"
+                type="button"
+                class="btn ghost sm"
+                :disabled="savingSetup"
+                @click="setup.cache_dir = ''"
+              >恢复默认</button>
+            </div>
+          </div>
           <div class="set-row">
             <div class="set-info">
               <b>允许局域网设备连接</b>

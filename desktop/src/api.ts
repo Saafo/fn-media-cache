@@ -146,6 +146,7 @@ export interface ServerSettings {
   admin_port: number
   lan_access: boolean
   admin_passcode: string
+  cache_dir?: string
   log_max_megabytes: number
   log_keep_files: number
 }

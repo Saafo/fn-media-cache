@@ -953,6 +953,7 @@ textarea { resize: vertical; }
 
 /* Setup Card */
 .setup-card { max-width: 660px; }
+.setup-cache-path { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
 .setup-head { padding: 16px 15px 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 3px; }
 .setup-actions { padding: 12px 15px; border-top: 1px solid var(--line); background: var(--subtle); display: flex; justify-content: flex-end; }
 

@@ -265,6 +265,8 @@ pub struct Settings {
     pub lan_access: bool,
     #[serde(default)]
     pub admin_passcode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_dir: Option<String>,
     pub log_max_megabytes: u64,
     pub log_keep_files: usize,
 }
@@ -397,6 +399,7 @@ impl Controller {
                 lan_access: !c.proxy_listen.ip().is_loopback()
                     || !c.admin_listen.ip().is_loopback(),
                 admin_passcode: c.admin_passcode.clone().unwrap_or_default(),
+                cache_dir: None,
                 log_max_megabytes: c.log_max_bytes / 1048576,
                 log_keep_files: c.log_keep_files,
             })
@@ -407,6 +410,7 @@ impl Controller {
                 admin_port: 28006,
                 lan_access: false,
                 admin_passcode: String::new(),
+                cache_dir: None,
                 log_max_megabytes: 8,
                 log_keep_files: 3,
             });
@@ -475,7 +479,16 @@ impl Controller {
             bail!("代理端口和管理端口无效或相同");
         }
         let mut config = self.config().unwrap_or_default();
-        if config.cache_dir.is_none() {
+        if let Some(raw_cache_dir) = input.cache_dir {
+            let trimmed = raw_cache_dir.trim();
+            if trimmed.is_empty() {
+                config.cache_dir = Some(self.default_cache_root.clone());
+            } else {
+                let candidate = std::path::absolute(PathBuf::from(trimmed))?;
+                ensure_mount_available(&candidate)?;
+                config.cache_dir = Some(candidate);
+            }
+        } else if config.cache_dir.is_none() {
             config.cache_dir = Some(self.default_cache_root.clone());
         }
         let old = config.upstream.clone();
@@ -526,6 +539,7 @@ impl Controller {
                     .join("data")
             });
         }
+        config.validate()?;
         paths.insert(config.upstream.clone(), config.data_dir.clone());
         self.stop_child(child).await?;
         write_private(&profiles, &serde_json::to_vec_pretty(&paths)?)?;
